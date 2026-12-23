@@ -1,0 +1,89 @@
+# Copy this file to .github/workflows/build.yml in the Orbit Browser repo.
+# Assumes the repo root contains app/ (main.py) and packaging/ (this folder).
+name: Build Orbit Browser (Windows)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to publish a GitHub Release on tag builds
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packaging/requirements.txt
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          $version = ""
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          }
+          if (-not $version) {
+            $match = Select-String -Path app/main.py `
+              -Pattern 'APP_VERSION\s*=\s*["'']([^"'']+)["'']' |
+              Select-Object -First 1
+            if ($match) { $version = $match.Matches[0].Groups[1].Value }
+          }
+          if (-not $version) { $version = "1.0.0" }
+          "version=$version" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Building Orbit Browser $version"
+
+      - name: Build OrbitBrowser.exe (PyInstaller)
+        shell: pwsh
+        run: ./packaging/build.ps1 -Version "${{ steps.version.outputs.version }}"
+
+      - name: Install Inno Setup 6 (if missing)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" packaging/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (exit $LASTEXITCODE)" }
+
+      - name: Zip portable build
+        shell: pwsh
+        run: |
+          Compress-Archive -Path packaging/dist/OrbitBrowser/* `
+            -DestinationPath "packaging/dist/OrbitBrowser-${{ steps.version.outputs.version }}-portable.zip" `
+            -Force
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitBrowser-${{ steps.version.outputs.version }}-windows
+          path: |
+            packaging/dist/installer/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe
+            packaging/dist/OrbitBrowser-${{ steps.version.outputs.version }}-portable.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Orbit Browser ${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: |
+            packaging/dist/installer/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe
+            packaging/dist/OrbitBrowser-${{ steps.version.outputs.version }}-portable.zip

@@ -1,0 +1,5 @@
+# Orbit Browser build requirements (Windows)
+# Runtime dependency of app/main.py
+PyQt6>=6.6,<7
+# Build-only: freezes app/main.py into dist/OrbitBrowser/OrbitBrowser.exe
+PyInstaller>=6.0,<7

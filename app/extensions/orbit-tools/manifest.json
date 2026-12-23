@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Orbit Tools",
+  "version": "1.0.0",
+  "description": "Built-in Orbit Browser tools.",
+  "action": {
+    "default_title": "Orbit Tools",
+    "default_popup": "popup.html"
+  }
+}
