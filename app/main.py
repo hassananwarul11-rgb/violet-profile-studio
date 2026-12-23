@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget, QWidgetAction,
 )
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 # Resources (icon/video/extensions) ship with the program; user data lives in
 # AppData so Program Files stays clean and updates never touch profiles.
 BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -4572,30 +4572,82 @@ class MainWindow(QMainWindow):
                            if c.exists()), BASE / "tutorial.mp4")
         self._help_player = None
         if video_path.exists():
-            try:
-                from PyQt6.QtCore import QUrl
+            # Lazy player: creating QMediaPlayer / setSource on the UI thread
+            # while the dialog opens can hang the app (not responding).
+            # The dialog shows first; the player is built only on Play,
+            # and playback starts when media is loaded, with error text
+            # instead of a frozen window.
+            video_holder = QFrame(); video_holder.setMinimumHeight(340)
+            video_holder.setStyleSheet("background:#111827;border-radius:16px;")
+            vh_lay = QVBoxLayout(video_holder); vh_lay.setContentsMargins(0, 0, 0, 0)
+            status = QLabel("Press Play Tutorial to watch the video.")
+            status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            status.setStyleSheet("color:#cbd5e1;font-size:14px;font-weight:600;background:transparent;")
+            vh_lay.addWidget(status, 1)
+            lay.addWidget(video_holder, 1)
+            row = QHBoxLayout(); row.setSpacing(10)
+            play = btn("Play Tutorial", primary=True, icon="play")
+            pause = btn("Pause", icon="pause")
+            restart = btn("Restart", icon="refresh")
+            row.addWidget(play); row.addWidget(pause); row.addWidget(restart); row.addStretch()
+            lay.addLayout(row)
+            state = {"player": None, "loading": False}
+            def ensure_player():
+                if state["player"] is not None:
+                    return state["player"]
                 from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
                 from PyQt6.QtMultimediaWidgets import QVideoWidget
                 video = QVideoWidget(); video.setMinimumHeight(340)
-                video.setStyleSheet("background:#111827;border-radius:16px;")
-                lay.addWidget(video, 1)
+                vh_lay.replaceWidget(status, video)
+                status.hide()
                 player = QMediaPlayer(dlg)
                 player.setVideoOutput(video)
                 player.setAudioOutput(QAudioOutput(dlg))
-                player.setSource(QUrl.fromLocalFile(str(video_path)))
+                def on_status(ms):
+                    from PyQt6.QtMultimedia import QMediaPlayer as MP
+                    if ms in (MP.MediaStatus.LoadedMedia, MP.MediaStatus.BufferedMedia):
+                        state["loading"] = False
+                        player.play()
+                    elif ms == MP.MediaStatus.InvalidMedia:
+                        state["loading"] = False
+                        play.setEnabled(True); play.setText("Play Tutorial")
+                def on_error(err, msg=""):
+                    state["loading"] = False
+                    play.setEnabled(True); play.setText("Play Tutorial")
+                player.mediaStatusChanged.connect(on_status)
+                try:
+                    player.errorOccurred.connect(on_error)
+                except Exception:
+                    pass
+                state["player"] = player
                 self._help_player = player
-                row = QHBoxLayout(); row.setSpacing(10)
-                play = btn("Play Tutorial", primary=True, icon="play")
-                pause = btn("Pause", icon="pause")
-                restart = btn("Restart", icon="refresh")
-                play.clicked.connect(player.play)
-                pause.clicked.connect(player.pause)
-                restart.clicked.connect(lambda: (player.setPosition(0), player.play()))
-                row.addWidget(play); row.addWidget(pause); row.addWidget(restart); row.addStretch()
-                lay.addLayout(row)
-                player.play()
-            except Exception:
-                lay.addWidget(QLabel("Tutorial video is saved with the app as tutorial.mp4."))
+                return player
+            def start_play(from_start=False):
+                if state["loading"]:
+                    return
+                try:
+                    player = ensure_player()
+                except Exception:
+                    status.setText("Video player could not start on this PC.")
+                    status.show()
+                    return
+                from PyQt6.QtCore import QUrl
+                if from_start or not player.source().isValid():
+                    state["loading"] = True
+                    play.setEnabled(False); play.setText("Loading...")
+                    def give_up():
+                        if state["loading"]:
+                            state["loading"] = False
+                            play.setEnabled(True); play.setText("Play Tutorial")
+                    QTimer.singleShot(15000, give_up)
+                    player.setSource(QUrl.fromLocalFile(str(video_path)))
+                    if from_start:
+                        player.setPosition(0)
+                else:
+                    player.play()
+            play.clicked.connect(lambda: start_play(False))
+            pause.clicked.connect(lambda: state["player"] and state["player"].pause())
+            restart.clicked.connect(lambda: start_play(True))
         steps = QLabel(
             "<b>1.</b> Register or sign in with your email.<br>"
             "<b>2.</b> Download the engine from the notification or Settings.<br>"
