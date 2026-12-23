@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QTextEdit, QVBoxLayout, QWidget, QWidgetAction,
 )
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 # Resources (icon/video/extensions) ship with the program; user data lives in
 # AppData so Program Files stays clean and updates never touch profiles.
 BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -5073,7 +5073,7 @@ class MainWindow(QMainWindow):
         self.engine_note_label = QLabel("Download the engine to start. After the download, new profiles will be created and opened on this engine.")
         self.engine_note_label.setWordWrap(True); self.engine_note_label.setObjectName("muted"); lay.addWidget(self.engine_note_label)
         lay.addWidget(QLabel("<b>App Updates</b>"))
-        self.app_version_label = QLabel(f"Orbit Browser version {APP_VERSION}. Updates are checked automatically.")
+        self.app_version_label = QLabel(f"Version {APP_VERSION} — Orbit Browser is up to date. Updates are checked automatically when the app opens.")
         self.app_version_label.setWordWrap(True); self.app_version_label.setObjectName("muted")
         lay.addWidget(self.app_version_label)
         self.update_btn = btn("Check for Updates", icon="download")
