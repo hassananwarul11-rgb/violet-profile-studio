@@ -31,6 +31,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = "Continue"
           $version = ""
           if ($env:GITHUB_REF -like "refs/tags/v*") {
             $version = $env:GITHUB_REF_NAME -replace '^v', ''
@@ -46,8 +47,12 @@ jobs:
           $tag = "v$version"
           $releaseExists = "false"
           if ($env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF -eq "refs/heads/main") {
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
             gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
             if ($LASTEXITCODE -eq 0) { $releaseExists = "true" }
+            $ErrorActionPreference = $prevEAP
+            $global:LASTEXITCODE = 0
           }
           "version=$version" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=$tag" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
