@@ -65,6 +65,27 @@ const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = () => 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 const todayKey = () => new Date().toISOString().slice(0, 10);
+/* Fingerprint presets: wahi options jo Create Profile mein pehle se hain. */
+const FP_PRESETS = {
+  os: ['Windows 11', 'Windows 10', 'macOS', 'Android'],
+  screen: ['1920 × 1080', '1600 × 900', '1366 × 768', '1440 × 900', '390 × 844'],
+  language: ['Based on IP', 'en-US', 'en-GB', 'ja-JP', 'sq-AL', 'ur-PK', 'fil-PH', 'pt-BR'],
+  timezone: ['Auto (from proxy)', 'Asia/Karachi', 'America/New_York', 'Europe/London', 'Asia/Manila'],
+};
+const fpPick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+function randomFingerprint() {
+  return { os: fpPick(FP_PRESETS.os), screen: fpPick(FP_PRESETS.screen),
+    language: fpPick(FP_PRESETS.language), timezone: fpPick(FP_PRESETS.timezone), seed: uid() };
+}
+function fpLabel(p) {
+  if (!p || !p.fingerprint) return '';
+  const f = p.fingerprint;
+  const parts = [f.os, f.screen].filter(Boolean);
+  return parts.length ? parts.join(' · ') : 'Unique fingerprint';
+}
+let dragSelect = null; // {anchor, rows, moved}
+function closeContextMenu() { const m = $('#ctxMenu'); if (m) m.remove(); }
+
 
 function plan() { return PLANS.find((p) => p.id === data.plan) || PLANS[0]; }
 function isUnlimitedPlan() {
@@ -558,7 +579,9 @@ function viewProfiles(c) {
         '<td><span class="chip">' + esc(p.group || 'Default Group') + '</span></td>' +
         '<td>' + (p.tag ? '<span class="chip">' + (tag ? '<span class="dot" style="background:' + esc(tag.color || '#7c3aed') + '"></span>' : '') + esc(p.tag) + '</span>' : '<span class="hint">—</span>') + '</td>' +
         '<td><div class="td-name">' + esc(p.name) + '</div><div class="td-sub">' + esc(p.device || 'PC') +
-          ' · <span class="' + (isOpen ? 'badge-open' : 'badge-closed') + '">' + (isOpen ? '● Open' : '○ Closed') + '</span></div></td>' +
+          ' · <span class="' + (isOpen ? 'badge-open' : 'badge-closed') + '">' + (isOpen ? '● Open' : '○ Closed') + '</span>' +
+          (p.fingerprint ? ' <span class="fp-chip" title="Fingerprint: ' + esc(fpLabel(p)) + '">🛡 ' + esc(fpLabel(p)) + '</span>' : '') +
+          '</div></td>' +
         '<td>' + proxyHtml + '</td>' +
         '<td class="td-date">' + esc(fmtDate(p.lastOpened)) + '</td>' +
         '<td class="td-ops">' +
@@ -572,8 +595,10 @@ function viewProfiles(c) {
     '</tbody></table></div>' +
     '<div class="table-footer"><span class="selected-count" id="selectedCount">' + selected.size + ' selected</span>' +
     '<div class="footer-actions"><span class="bulk-note">Bulk open starts profiles one by one with a 10-second gap.</span>' +
+    '<button type="button" class="btn" id="bulkProxyBtn"' + (selected.size ? '' : ' disabled') + '>Set Proxy</button>' +
+    '<button type="button" class="btn" id="bulkFpBtn"' + (selected.size ? '' : ' disabled') + '>Random Fingerprint</button>' +
     '<button type="button" class="btn btn-primary" id="openSelectedBtn"' + (selected.size && !bulkOpening ? '' : ' disabled') + '>' +
-    (bulkOpening ? 'Opening…' : 'Open Selected') + '</button></div></div></div>';
+    (bulkOpening ? 'Opening…' : 'Open Selected (' + selected.size + ')') + '</button></div></div></div>';
 
   c.innerHTML = html;
   bindProfileHead(c); bindProfileToolbar(c);
@@ -582,12 +607,55 @@ function viewProfiles(c) {
     rows.forEach((p) => e.target.checked ? selected.add(p.id) : selected.delete(p.id));
     renderSection();
   });
-  $$('[data-row]', c).forEach((tr) => tr.addEventListener('click', (e) => {
-    if (e.target.closest('button,input,label,select,a')) return; // empty-area click only
-    const id = tr.getAttribute('data-row');
-    selected.has(id) ? selected.delete(id) : selected.add(id);
-    renderSection();
-  }));
+  const rowEls = $$('[data-row]', c);
+  const paintSelection = () => {
+    rowEls.forEach((tr) => {
+      const id = tr.getAttribute('data-row');
+      tr.classList.toggle('selected', selected.has(id));
+      const cb = tr.querySelector('[data-check]');
+      if (cb) cb.checked = selected.has(id);
+    });
+    const sc = $('#selectedCount', c);
+    if (sc) sc.textContent = selected.size + ' selected';
+  };
+  rowEls.forEach((tr, idx) => {
+    tr.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest('button,input,label,select,a')) return;
+      dragSelect = { anchor: idx, moved: false, base: new Set(selected) };
+      e.preventDefault();
+    });
+    tr.addEventListener('mouseenter', () => {
+      if (!dragSelect) return;
+      if (idx !== dragSelect.anchor) dragSelect.moved = true;
+      if (!dragSelect.moved) return;
+      const lo = Math.min(dragSelect.anchor, idx), hi = Math.max(dragSelect.anchor, idx);
+      selected = new Set(dragSelect.base);
+      for (let i = lo; i <= hi; i++) selected.add(rows[i].id);
+      paintSelection();
+    });
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('button,input,label,select,a')) return;
+      if (tr.dataset.dragged) { delete tr.dataset.dragged; return; }
+      const id = tr.getAttribute('data-row');
+      selected.has(id) ? selected.delete(id) : selected.add(id);
+      renderSection();
+    });
+    tr.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const id = tr.getAttribute('data-row');
+      if (!selected.has(id)) { selected = new Set([id]); paintSelection(); }
+      showProfileContextMenu(e.clientX, e.clientY, rows);
+    });
+  });
+  document.addEventListener('mouseup', () => {
+    if (!dragSelect) return;
+    const wasDrag = dragSelect.moved;
+    dragSelect = null;
+    if (wasDrag) {
+      rowEls.forEach((tr) => { tr.dataset.dragged = '1'; });
+      renderSection();
+    }
+  }, { once: true });
   $$('[data-check]', c).forEach((cb) => cb.addEventListener('change', () => {
     cb.checked ? selected.add(cb.getAttribute('data-check')) : selected.delete(cb.getAttribute('data-check'));
     renderSection();
@@ -604,6 +672,10 @@ function viewProfiles(c) {
   }));
   const bulkBtn = $('#openSelectedBtn', c);
   if (bulkBtn) bulkBtn.addEventListener('click', openSelected);
+  const bpBtn = $('#bulkProxyBtn', c);
+  if (bpBtn) bpBtn.addEventListener('click', () => setProxyModal(Array.from(selected)));
+  const bfBtn = $('#bulkFpBtn', c);
+  if (bfBtn) bfBtn.addEventListener('click', () => randomFingerprintSelected());
 }
 function bindProfileHead(c) {
   const on = (sel, fn) => { const el = $(sel, c); if (el) el.addEventListener('click', fn); };
@@ -680,6 +752,66 @@ async function openSelected() {
     if (i < ids.length - 1) await new Promise((r) => setTimeout(r, 10000));
   }
   bulkOpening = false; renderSection();
+}
+async function openIds(ids) {
+  if (!requireEngine()) return;
+  const closed = ids.filter((id) => { const p = data.profiles.find((x) => x.id === id); return p && p.status !== 'open'; });
+  if (!closed.length) { toast('Nothing to open', 'Select at least one closed profile first.'); return; }
+  bulkOpening = true; renderSection();
+  toast('Opening ' + closed.length + ' profile' + (closed.length > 1 ? 's' : ''),
+    'Profiles open one by one with a 10-second gap between each, so the computer stays smooth.');
+  for (let i = 0; i < closed.length; i++) {
+    const ok = await openProfile(closed[i], true);
+    if (!ok) break;
+    if (i < closed.length - 1) await new Promise((r) => setTimeout(r, 10000));
+  }
+  bulkOpening = false; renderSection();
+}
+function randomFingerprintSelected() {
+  const targets = data.profiles.filter((p) => selected.has(p.id));
+  if (!targets.length) { toast('Nothing selected', 'Select profiles first, then apply random fingerprints.'); return; }
+  confirmModal('Random fingerprints?', 'A random fingerprint preset will be assigned to ' + targets.length +
+    ' selected profile(s). Each profile line will show its fingerprint. Open profiles use the new fingerprint next time they open.',
+    'Apply Random', async () => {
+      targets.forEach((p) => { p.fingerprint = randomFingerprint(); });
+      await persistAll(); renderSection();
+      toast('Fingerprints assigned', targets.length + ' profile(s) now have random fingerprints.', 'success');
+    });
+}
+function showProfileContextMenu(x, y, rows) {
+  closeContextMenu();
+  const selRows = rows.map((p, i) => ({ p, n: i + 1 })).filter((r) => selected.has(r.p.id));
+  const nums = selRows.map((r) => r.n).join(', ');
+  const m = document.createElement('div');
+  m.id = 'ctxMenu'; m.className = 'ctx-menu';
+  m.innerHTML =
+    '<div class="ctx-head">' + selected.size + ' selected' + (nums ? ' · No ' + esc(nums) : '') + '</div>' +
+    '<button type="button" class="ctx-item" data-ctx="open-selected">▶ Open Selected (' + selected.size + ')</button>' +
+    '<button type="button" class="ctx-item" data-ctx="open-all">▶▶ Open All Profiles (' + rows.length + ')</button>' +
+    '<button type="button" class="ctx-item" data-ctx="proxy">⇄ Set Proxy on Selected</button>' +
+    '<button type="button" class="ctx-item" data-ctx="fingerprint">🛡 Random Fingerprint on Selected</button>' +
+    '<div class="dropdown-sep"></div>' +
+    '<button type="button" class="ctx-item" data-ctx="select-all">☑ Select All</button>' +
+    '<button type="button" class="ctx-item" data-ctx="clear">☐ Clear Selection</button>';
+  document.body.appendChild(m);
+  const w = 280, hgt = m.offsetHeight || 260;
+  m.style.left = Math.min(x, window.innerWidth - w - 10) + 'px';
+  m.style.top = Math.min(y, window.innerHeight - hgt - 10) + 'px';
+  $$('[data-ctx]', m).forEach((b) => b.addEventListener('click', () => {
+    const act = b.getAttribute('data-ctx');
+    closeContextMenu();
+    if (act === 'open-selected') openIds(Array.from(selected));
+    else if (act === 'open-all') { selected = new Set(rows.map((p) => p.id)); openIds(Array.from(selected)); }
+    else if (act === 'proxy') setProxyModal(Array.from(selected));
+    else if (act === 'fingerprint') randomFingerprintSelected();
+    else if (act === 'select-all') { rows.forEach((p) => selected.add(p.id)); renderSection(); }
+    else if (act === 'clear') { selected.clear(); renderSection(); }
+  }));
+  setTimeout(() => {
+    document.addEventListener('mousedown', function off(e) {
+      if (!m.contains(e.target)) { closeContextMenu(); document.removeEventListener('mousedown', off); }
+    });
+  }, 0);
 }
 function deleteProfile(id) {
   const p = data.profiles.find((x) => x.id === id);
@@ -923,7 +1055,7 @@ function profileSettingsModal(id) {
     '<label class="field"><span>Device type</span><select id="psDevice">' +
       ['PC', 'Mobile'].map((o) => '<option' + (o === p.device ? ' selected' : '') + '>' + o + '</option>').join('') + '</select></label>' +
     '</div>' +
-    '<p class="hint">' + (p.fingerprint ? 'Fingerprint: unique to this profile.' : 'Fingerprint: standard browser fingerprint.') +
+    '<p class="hint">' + (p.fingerprint ? 'Fingerprint: ' + esc(fpLabel(p)) + ' (unique to this profile).' : 'Fingerprint: standard browser fingerprint.') +
     (p.proxy && p.proxy.detail ? '<br>Proxy: ' + esc(maskProxy(p.proxy.detail)) + ' (' + (p.proxy.enabled ? 'ON' : 'OFF') + ')' : '<br>Proxy: none set.') + '</p>' +
     '<div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button>' +
     '<button type="button" class="btn btn-primary" id="psSave">Save Changes</button></div>');
@@ -939,10 +1071,14 @@ function profileSettingsModal(id) {
 function maskProxy(detail) {
   return String(detail || '').replace(/\/\/[^@/]*@/, '//••••:••••@');
 }
-function setProxyModal(id) {
-  const p = data.profiles.find((x) => x.id === id);
-  if (!p) return;
-  const m = openModal(modalHead('Set Proxy', 'Choose a saved proxy or add a new one for ' + p.name + '. New proxies are saved to Proxy Resources automatically.') +
+function setProxyModal(idOrIds) {
+  const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
+  const targets = data.profiles.filter((x) => ids.includes(x.id));
+  if (!targets.length) return;
+  const p = targets[0];
+  const m = openModal(modalHead('Set Proxy', 'Choose a saved proxy or add a new one for ' +
+    (targets.length > 1 ? targets.length + ' selected profiles' : p.name) +
+    '. New proxies are saved to Proxy Resources automatically.') +
     (data.proxies.length
       ? '<label class="field"><span>Saved proxies</span><select id="spSaved"><option value="">— Add a new proxy below —</option>' +
         data.proxies.map((x) => '<option value="' + x.id + '">' + esc(x.name) + ' — ' + esc(maskProxy(x.detail)) + '</option>').join('') + '</select></label>'
@@ -961,17 +1097,17 @@ function setProxyModal(id) {
     const savedSel = $('#spSaved', m);
     if (savedSel && savedSel.value) {
       const saved = data.proxies.find((x) => x.id === savedSel.value);
-      if (saved) p.proxy = { enabled: true, detail: saved.detail, proxyId: saved.id };
+      if (saved) targets.forEach((t) => { t.proxy = { enabled: true, detail: saved.detail, proxyId: saved.id }; });
     } else {
       const host = $('#spHost', m).value.trim(), port = $('#spPort', m).value.trim();
       if (!host || !port) { const e = $('#spError', m); e.textContent = 'Please enter the proxy host and port, or choose a saved proxy.'; e.hidden = false; return; }
       const detail = buildProxyDetail($('#spType', m).value, host, port, $('#spUser', m).value.trim(), $('#spPass', m).value);
       const saved = { id: uid(), name: host + ':' + port, type: $('#spType', m).value, detail };
       data.proxies.unshift(saved);
-      p.proxy = { enabled: true, detail, proxyId: saved.id };
+      targets.forEach((t) => { t.proxy = { enabled: true, detail, proxyId: saved.id }; });
     }
     await persistAll(); closeModal(); renderSection();
-    toast('Proxy set', p.name + ' now uses a proxy (ON).', 'success');
+    toast('Proxy set', (targets.length > 1 ? targets.length + ' profiles now use' : p.name + ' now uses') + ' a proxy (ON).', 'success');
   });
 }
 
