@@ -353,3 +353,8 @@ tbody tr{user-select:none}
 .nav-ico{width:18px;height:18px;flex:none}
 .side-item{gap:11px}
 .toolbar .hint{flex:1 1 220px}
+
+.side-update{background:linear-gradient(135deg,var(--primary),var(--primary2))!important;color:#fff!important;
+  box-shadow:0 6px 16px rgba(0,0,0,.22);margin-bottom:6px}
+.side-update:hover{filter:brightness(1.07)}
+.side-update:disabled{opacity:.7;cursor:wait}

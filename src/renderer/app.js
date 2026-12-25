@@ -1724,28 +1724,35 @@ function viewSettings(c) {
       toast('Update check failed', (ex && ex.message) || 'Please check your internet connection and try again.', 'error');
     } finally {
       updateState.checking = false;
+      renderUpdateButton();
       if (section === 'settings') renderSection();
     }
   });
   const install = $('#installUpdateBtn', c);
-  if (install) install.addEventListener('click', async () => {
-    install.disabled = true; install.textContent = 'Installing…';
-    try {
-      if (api && api.update && api.update.install) {
-        const res = await api.update.install();
-        // Main process error throw nahi karta, { ok:false } bhejta hai.
-        // Ye check na ho to download fail honay par bhi button hamesha
-        // "Installing…" par atka rehta tha.
-        if (!res || res.ok === false) throw new Error((res && res.error) || 'Update failed. Please try again.');
-      }
-      toast('Installing update', 'Orbit Browser will restart when the update is ready.');
-    } catch (ex) {
-      toast('Update failed', (ex && ex.message) || 'Please try again later.', 'error');
-      install.disabled = false; install.textContent = 'Install Update';
-    }
-  });
+  if (install) install.addEventListener('click', () => installUpdateFlow(install));
 }
 
+function renderUpdateButton() {
+  const b = $('#sideUpdateBtn');
+  if (!b) return;
+  b.hidden = !updateState.available;
+  const label = $('#sideUpdateLabel');
+  if (label && !b.disabled) label.textContent = 'Update this app' + (updateState.version ? ' ' + updateState.version : '');
+}
+async function installUpdateFlow(btn) {
+  const label = btn ? btn.querySelector('.side-label') : null;
+  if (btn) { btn.disabled = true; if (label) label.textContent = 'Installing…'; else btn.textContent = 'Installing…'; }
+  try {
+    if (api && api.update && api.update.install) {
+      const res = await api.update.install();
+      if (!res || res.ok === false) throw new Error((res && res.error) || 'Update failed. Please try again.');
+    }
+    toast('Installing update', 'Orbit Browser will restart when the update is ready.');
+  } catch (ex) {
+    toast('Update failed', (ex && ex.message) || 'Please try again later.', 'error');
+    if (btn) { btn.disabled = false; if (label) renderUpdateButton(); else btn.textContent = 'Install Update'; }
+  }
+}
 /* ---------------- how to use ---------------- */
 function viewHowTo(c) {
   const steps = [
@@ -2045,6 +2052,9 @@ function bindShell() {
   $$('#sideNav .side-item, .side-bottom .side-item[data-section]').forEach((b) =>
     b.addEventListener('click', () => { section = b.getAttribute('data-section'); renderSection(); }));
   $('#sideLogout').addEventListener('click', logout);
+  const sideUpd = $('#sideUpdateBtn');
+  if (sideUpd) sideUpd.addEventListener('click', () => installUpdateFlow(sideUpd));
+  renderUpdateButton();
   $('#upgradeBtn').addEventListener('click', () => { section = 'upgrade'; renderSection(); });
   $('#themeBtn').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -2085,7 +2095,8 @@ function bindEvents() {
     api.on('update:available', (payload) => {
       updateState.available = true;
       updateState.version = (payload && (payload.latest || payload.version)) || '';
-      notify('Update available', 'A new Orbit Browser version is ready. Open Settings to install it.');
+      renderUpdateButton();
+      notify('Update available', 'A new Orbit Browser version is ready. Click Update this app to install it.');
       if (section === 'settings') renderSection();
     });
     api.on('profile:closed', (payload) => {
