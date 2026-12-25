@@ -390,7 +390,76 @@ function clearCache(profileId) {
 function engineInstalled() {
   try { return fs.statSync(ENGINE_EXE).size > 1000000; } catch (_) { return false; }
 }
-function downloadFile(url, dest, onProgress, redirectsLeft) {
+function downloadRange(url, dest, start, end, onBytes, redirectsLeft) {
+  return new Promise((resolve, reject) => {
+    const lib = url.startsWith('https:') ? https : http;
+    const req = lib.get(url, { headers: { 'User-Agent': 'OrbitBrowser/' + APP_VERSION, Range: `bytes=${start}-${end}` }, timeout: 120000 }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        if ((redirectsLeft === undefined ? 5 : redirectsLeft) <= 0) return reject(new Error('too many redirects'));
+        return resolve(downloadRange(new URL(res.headers.location, url).toString(), dest, start, end, onBytes, (redirectsLeft === undefined ? 5 : redirectsLeft) - 1));
+      }
+      if (res.statusCode !== 206) { res.resume(); return reject(new Error('range download failed (HTTP ' + res.statusCode + ')')); }
+      const out = fs.createWriteStream(dest, { flags: 'r+', start });
+      res.on('data', (chunk) => { if (onBytes) onBytes(chunk.length); });
+      res.pipe(out);
+      out.on('finish', () => out.close(resolve));
+      out.on('error', reject);
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('download timed out')));
+    req.on('error', reject);
+  });
+}
+async function downloadFileParallel(url, dest, onProgress) {
+  // GitHub single-connection download kuch connections par bohot slow hota hai
+  // (36 KB/s measured), jis se button "Installing…" par atka lagta tha.
+  // Range chunks parallel download karne se wahi file kai guna tez aati hai.
+  const probe = await new Promise((resolve, reject) => {
+    const lib = url.startsWith('https:') ? https : http;
+    const req = lib.get(url, { headers: { 'User-Agent': 'OrbitBrowser/' + APP_VERSION, Range: 'bytes=0-0' }, timeout: 60000 }, (res) => {
+      res.resume();
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        return resolve(downloadFileParallel(new URL(res.headers.location, url).toString(), dest, onProgress));
+      }
+      const m = String(res.headers['content-range'] || '').match(/\/(\d+)$/);
+      resolve({ status: res.statusCode, total: m ? parseInt(m[1], 10) : 0, url });
+    });
+    req.on('timeout', () => req.destroy(new Error('download timed out')));
+    req.on('error', reject);
+  });
+  if (probe && probe.sha256) return probe;
+  const total = probe.total;
+  if (probe.status !== 206 || !total || total < 10 * 1024 * 1024) return null;
+  const fd = fs.openSync(dest, 'w'); fs.ftruncateSync(fd, total); fs.closeSync(fd);
+  const parts = 8;
+  const chunk = Math.ceil(total / parts);
+  let done = 0;
+  const jobs = [];
+  for (let i = 0; i < parts; i++) {
+    const start = i * chunk;
+    const end = Math.min(total - 1, start + chunk - 1);
+    if (start > end) break;
+    jobs.push(downloadRange(probe.url, dest, start, end, (n) => {
+      done += n;
+      if (onProgress) onProgress(Math.min(99, Math.floor((done * 100) / total)), done, total);
+    }));
+  }
+  await Promise.all(jobs);
+  const hash = crypto.createHash('sha256');
+  await new Promise((resolve, reject) => {
+    const rs = fs.createReadStream(dest);
+    rs.on('data', (c) => hash.update(c));
+    rs.on('end', resolve);
+    rs.on('error', reject);
+  });
+  return { sha256: hash.digest('hex'), bytes: total };
+}
+async function downloadFile(url, dest, onProgress, redirectsLeft) {
+  try {
+    const parallel = await downloadFileParallel(url, dest, onProgress);
+    if (parallel) return parallel;
+  } catch (_) { /* range support na ho to single download par gir jao */ }
   return new Promise((resolve, reject) => {
     const lib = url.startsWith('https:') ? https : http;
     const req = lib.get(url, { headers: { 'User-Agent': 'OrbitBrowser/' + APP_VERSION }, timeout: 120000 }, (res) => {
