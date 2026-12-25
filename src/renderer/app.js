@@ -74,8 +74,11 @@ const FP_PRESETS = {
   timezone: ['Auto (from proxy)', 'Asia/Karachi', 'America/New_York', 'Europe/London', 'Asia/Manila'],
 };
 const fpPick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-function randomFingerprint() {
-  return { os: fpPick(FP_PRESETS.os), screen: fpPick(FP_PRESETS.screen),
+function randomFingerprint(device) {
+  const mobile = String(device || '').toLowerCase().includes('mobile');
+  const os = mobile ? ['Android'] : ['Windows 11', 'Windows 10', 'macOS'];
+  const screen = mobile ? ['390 × 844'] : ['1920 × 1080', '1600 × 900', '1366 × 768', '1440 × 900'];
+  return { os: fpPick(os), screen: fpPick(screen),
     language: fpPick(FP_PRESETS.language), timezone: fpPick(FP_PRESETS.timezone), seed: uid() };
 }
 function fpLabel(p) {
@@ -566,7 +569,7 @@ function viewProfiles(c) {
     '</select>' +
     '<button type="button" class="btn btn-sm" id="selectAllBtn">Select All</button>' +
     '<button type="button" class="btn btn-sm" id="clearSelBtn">Clear</button>' +
-    '<span class="hint">Drag, Ctrl+click ya Shift+click se select karo, right-click par menu khulega.</span></div>';
+    '<span class="hint">Drag, Ctrl+click or Shift+click to select. Right-click for options.</span></div>';
 
   if (!rows.length) {
     html += emptyState('🔍', 'No profiles match', 'No profile matches your search or filters. Try clearing the search or choosing All Status / All Groups.', '');
@@ -593,7 +596,8 @@ function viewProfiles(c) {
         '<td>' + (p.tag ? '<span class="chip">' + (tag ? '<span class="dot" style="background:' + esc(tag.color || '#7c3aed') + '"></span>' : '') + esc(p.tag) + '</span>' : '<span class="hint">—</span>') + '</td>' +
         '<td><div class="td-name">' + esc(p.name) + '</div><div class="td-sub">' + esc(p.device || 'PC') +
           ' · <span class="' + (isOpen ? 'badge-open' : 'badge-closed') + '">' + (isOpen ? '● Open' : '○ Closed') + '</span>' +
-          (p.fingerprint ? ' <span class="fp-chip" title="Fingerprint: ' + esc(fpLabel(p)) + '">🛡 ' + esc(fpLabel(p)) + '</span>' : '') +
+          (p.fingerprint ? ' <span class="fp-chip" title="Fingerprint: ' + esc(fpLabel(p)) + '">🛡 ' + esc(fpLabel(p)) + '</span>'
+            : ' <span class="fp-chip fp-none" title="No fingerprint assigned">○ No fingerprint</span>') +
           '</div></td>' +
         '<td>' + proxyHtml + '</td>' +
         '<td class="td-date">' + esc(fmtDate(p.lastOpened)) + '</td>' +
@@ -797,7 +801,7 @@ function randomFingerprintSelected() {
   confirmModal('Random fingerprints?', 'A random fingerprint preset will be assigned to ' + targets.length +
     ' selected profile(s). Each profile line will show its fingerprint. Open profiles use the new fingerprint next time they open.',
     'Apply Random', async () => {
-      targets.forEach((p) => { p.fingerprint = randomFingerprint(); });
+      targets.forEach((p) => { p.fingerprint = randomFingerprint(p.device); });
       await persistAll(); renderSection();
       toast('Fingerprints assigned', targets.length + ' profile(s) now have random fingerprints.', 'success');
     });
@@ -814,6 +818,7 @@ function showProfileContextMenu(x, y, rows) {
     '<button type="button" class="ctx-item" data-ctx="open-all">▶▶ Open All Profiles (' + rows.length + ')</button>' +
     '<button type="button" class="ctx-item" data-ctx="proxy">⇄ Set Proxy on Selected</button>' +
     '<button type="button" class="ctx-item" data-ctx="fingerprint">🛡 Random Fingerprint on Selected</button>' +
+    '<button type="button" class="ctx-item" data-ctx="delete-selected">🗑 Delete Selected (' + selected.size + ')</button>' +
     '<div class="dropdown-sep"></div>' +
     '<button type="button" class="ctx-item" data-ctx="select-all">☑ Select All</button>' +
     '<button type="button" class="ctx-item" data-ctx="clear">☐ Clear Selection</button>';
@@ -828,6 +833,7 @@ function showProfileContextMenu(x, y, rows) {
     else if (act === 'open-all') { selected = new Set(rows.map((p) => p.id)); openIds(Array.from(selected)); }
     else if (act === 'proxy') setProxyModal(Array.from(selected));
     else if (act === 'fingerprint') randomFingerprintSelected();
+    else if (act === 'delete-selected') deleteSelectedProfiles();
     else if (act === 'select-all') { rows.forEach((p) => selected.add(p.id)); renderSection(true); }
     else if (act === 'clear') { selected.clear(); renderSection(true); }
   }));
@@ -836,6 +842,21 @@ function showProfileContextMenu(x, y, rows) {
       if (!m.contains(e.target)) { closeContextMenu(); document.removeEventListener('mousedown', off); }
     });
   }, 0);
+}
+function deleteSelectedProfiles() {
+  const targets = data.profiles.filter((p) => selected.has(p.id));
+  if (!targets.length) { toast('Nothing selected', 'Select profiles first, then delete.'); return; }
+  confirmModal('Delete ' + targets.length + ' profile(s)?',
+    targets.length + ' selected profile(s) will move to the Recycle Bin. You can restore them from there.',
+    'Delete Selected', async () => {
+      const ids = new Set(targets.map((p) => p.id));
+      data.profiles = data.profiles.filter((p) => !ids.has(p.id));
+      data.recycle = data.recycle.filter((x) => !ids.has(x.id));
+      targets.forEach((p) => data.recycle.unshift(Object.assign({}, p, { status: 'closed', deletedAt: new Date().toISOString() })));
+      selected.clear();
+      await persistAll(); renderSection();
+      toast('Profiles deleted', targets.length + ' profile(s) moved to the Recycle Bin.');
+    });
 }
 function deleteProfile(id) {
   const p = data.profiles.find((x) => x.id === id);
@@ -1435,7 +1456,7 @@ function viewExtensions(c) {
             : (Array.isArray(x.assigned) && x.assigned.length ? x.assigned.length + ' profile' + (x.assigned.length === 1 ? '' : 's') : 'No profiles');
           return '<div class="list-row"><div class="list-row-main"><strong>' + esc(x.name) +
             (x.version ? ' <span class="chip">v' + esc(x.version) + '</span>' : '') + '</strong>' +
-            '<span>' + esc(x.description || x.path || '') + (x.description || x.path ? ' · ' : '') + 'Assigned to: ' + assigned + '</span></div>' +
+            '<span>' + esc(x.description || '') + (x.description ? ' · ' : '') + 'Assigned to: ' + assigned + '</span></div>' +
             '<div class="list-row-actions">' +
             '<label class="switch-row"><span>' + (x.enabled ? 'Enabled' : 'Disabled') + '</span>' +
             '<span class="switch"><input type="checkbox" data-ext-toggle="' + x.id + '"' + (x.enabled ? ' checked' : '') + '><span class="switch-track"></span></span></label>' +
@@ -1589,10 +1610,10 @@ function assignExtensionModal(id) {
 /* ---------------- team ---------------- */
 function viewTeam(c) {
   const lim = limits();
-  const members = data.team;
+  const members = data.team.filter((t) => !data.user || String(t.email || '').toLowerCase() !== String(data.user.email || '').toLowerCase());
   c.innerHTML =
     '<div class="section-head"><div><h3>Team Management</h3><p>Add team members who can sign in and work with shared profiles. Your ' +
-    esc(plan().name) + ' plan allows ' + lim.team + ' team member' + (lim.team === 1 ? '' : 's') + '.</p></div>' +
+    (isUnlimitedPlan() ? 'Unlimited' : esc(plan().name)) + ' plan allows ' + (lim.team < 0 ? 'Unlimited' : lim.team) + ' team member' + (lim.team === 1 ? '' : 's') + '.</p></div>' +
     '<div class="head-actions"><button type="button" class="btn btn-primary" id="addMemberBtn">＋ Add Member</button></div></div>' +
     '<div class="list-row"><span class="avatar">' + esc(((data.user && data.user.name) || 'O').charAt(0).toUpperCase()) + '</span>' +
     '<div class="list-row-main"><strong>' + esc((data.user && data.user.name) || 'You') + '</strong>' +
