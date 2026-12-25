@@ -6,123 +6,122 @@ name: Build Orbit Browser (Electron, Windows)
 
 on:
   push:
-      tags: ["v*"]
-        workflow_dispatch:
-            inputs:
-                  version:
-                          description: "Test build version (khali = package.json wali)"
-                                  required: false
-                                          type: string
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Test build version (khali = package.json wali)"
+        required: false
+        type: string
 
-                          permissions:
-                    contents: write # tag par GitHub Release publish karne ke liye
+permissions:
+  contents: write # tag par GitHub Release publish karne ke liye
 
-                    concurrency:
-                      group: electron-build-${{ github.ref }}
-                        cancel-in-progress: false
+concurrency:
+  group: electron-build-${{ github.ref }}
+  cancel-in-progress: false
 
-            jobs:
-    build:
-        runs-on: windows-latest
-            steps:
-              - name: Check out source
-                        uses: actions/checkout@v4
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
 
-                      - name: Set up Node
-                        uses: actions/setup-node@v4
-                        with:
-                          node-version: "20"
-                                    cache: npm
-                                              cache-dependency-path: package-lock.json
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: package-lock.json
 
-                                - name: Determine version (tag se, warna input/package.json)
-                                          id: version
-                        shell: pwsh
-                                run: |
-                                    $version = ""
-                                              if ($env:GITHUB_REF -like "refs/tags/v*") {
-                                                $version = $env:GITHUB_REF_NAME -replace '^v', ''
-                                    } elseif ("${{ inputs.version }}") {
-                                                $version = "${{ inputs.version }}" -replace '^v', ''
-                                    }
-                                              if (-not $version) {
-                                                $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-                                    }
-                                              if ($version -notmatch '^\d+\.\d+\.\d+$') {
-                                                throw "Version semver nahi hai: $version (tag misaal: v2.1.1)"
-                                    }
-                                              "version=$version" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-                                              Write-Host "Building Orbit Browser $version"
+      - name: Determine version (tag se, warna input/package.json)
+        id: version
+        shell: pwsh
+        run: |
+          $version = ""
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          } elseif ("${{ inputs.version }}") {
+            $version = "${{ inputs.version }}" -replace '^v', ''
+          }
+          if (-not $version) {
+            $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Version semver nahi hai: $version (tag misaal: v2.1.1)"
+          }
+          "version=$version" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Building Orbit Browser $version"
 
-                                          - name: Sync package.json version to tag
-                                            shell: pwsh
-                                            run: |
-                                              npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --allow-same-version
-                                              if ($LASTEXITCODE -ne 0) { throw "npm version fail" }
+      - name: Sync package.json version to tag
+        shell: pwsh
+        run: |
+          npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --allow-same-version
+          if ($LASTEXITCODE -ne 0) { throw "npm version fail" }
 
-                                          - name: Verify binary assets mojood hain
-                                            shell: pwsh
-                                            run: |
-                                              foreach ($f in @("assets/icon.ico", "assets/ad.mp4")) {
-                                                if (-not (Test-Path $f)) {
-                                                  throw "$f repo mein nahi hai. Ye binary files connector se push nahi hotin - GitHub web Upload files se assets/ mein ek dafa upload karo."
-                                    }
-                                                Write-Host "$f : $((Get-Item $f).Length) bytes"
-                                    }
+      - name: Verify binary assets mojood hain
+        shell: pwsh
+        run: |
+          foreach ($f in @("assets/icon.ico", "assets/ad.mp4")) {
+            if (-not (Test-Path $f)) {
+              throw "$f repo mein nahi hai. Ye binary files connector se push nahi hotin - GitHub web Upload files se assets/ mein ek dafa upload karo."
+            }
+            Write-Host "$f : $((Get-Item $f).Length) bytes"
+          }
 
-                                          - name: Install dependencies (lock file se)
-                                            shell: pwsh
-                                            run: |
-                                              npm ci
-                                              if ($LASTEXITCODE -ne 0) { throw "npm ci fail - package-lock.json package.json se sync karo" }
+      - name: Install dependencies (lock file se)
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw "npm ci fail - package-lock.json package.json se sync karo" }
 
-                                          - name: Syntax check
-                                            shell: pwsh
-                                            run: npm run check
+      - name: Syntax check
+        shell: pwsh
+        run: npm run check
 
-                                          - name: Build NSIS installer (unsigned; SignPath baad mein)
-                                            shell: pwsh
-                                            env:
-                                              CSC_IDENTITY_AUTO_DISCOVERY: "false"
-                                            run: |
-                                              npx electron-builder --win nsis --publish never
-                                              if ($LASTEXITCODE -ne 0) { throw "electron-builder fail" }
+      - name: Build NSIS installer (unsigned; SignPath baad mein)
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npx electron-builder --win nsis --publish never
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder fail" }
 
-                                          - name: Verify installer + SHA256
-                                            id: installer
-                                            shell: pwsh
-                                            run: |
-                                              $exe = "dist/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe"
-                                              if (-not (Test-Path $exe)) {
-                                                Get-ChildItem dist -Recurse | Select-Object FullName, Length
-                                                throw "Installer nahi mila: $exe"
-                                    }
-                                              $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-                                              $size = (Get-Item $exe).Length
-                                              Write-Host "Installer: $exe ($size bytes)"
-                                              Write-Host "SHA256: $hash"
-                                              "sha256=$hash" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-                                              "size=$size" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Verify installer + SHA256
+        id: installer
+        shell: pwsh
+        run: |
+          $exe = "dist/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe"
+          if (-not (Test-Path $exe)) {
+            Get-ChildItem dist -Recurse | Select-Object FullName, Length
+            throw "Installer nahi mila: $exe"
+          }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $exe).Length
+          Write-Host "Installer: $exe ($size bytes)"
+          Write-Host "SHA256: $hash"
+          "sha256=$hash" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "size=$size" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-                                          - name: Upload test artifact (hamesha)
-                                            uses: actions/upload-artifact@v4
-                                            with:
-                                              name: OrbitBrowser-${{ steps.version.outputs.version }}-windows
-                                              path: dist/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe
-                                              if-no-files-found: error
-                                              retention-days: 14
+      - name: Upload test artifact (hamesha)
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitBrowser-${{ steps.version.outputs.version }}-windows
+          path: dist/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe
+          if-no-files-found: error
+          retention-days: 14
 
-                                          - name: Publish GitHub Release (sirf tag par)
-                                            if: startsWith(github.ref, 'refs/tags/v')
-                                            uses: softprops/action-gh-release@v2
-                                            with:
-                                              name: Orbit Browser ${{ steps.version.outputs.version }}
-                                              generate_release_notes: true
-                                              body: |
-                                                Orbit Browser ${{ steps.version.outputs.version }} (Windows, NSIS installer)
+      - name: Publish GitHub Release (sirf tag par)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Orbit Browser ${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          body: |
+            Orbit Browser ${{ steps.version.outputs.version }} (Windows, NSIS installer)
 
-                                                SHA256: `${{ steps.installer.outputs.sha256 }}`
-                                                Size: ${{ steps.installer.outputs.size }} bytes
-                                              files: |
-                                                dist/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe
-                                    
+            SHA256: `${{ steps.installer.outputs.sha256 }}`
+            Size: ${{ steps.installer.outputs.size }} bytes
+          files: |
+            dist/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe
