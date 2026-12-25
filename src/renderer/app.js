@@ -1257,13 +1257,15 @@ function viewRecycle(c) {
     });
   });
   const restoreAll = $('#restoreAllBtn', c);
-  if (restoreAll) restoreAll.addEventListener('click', async () => {
-    const items = data.recycle.slice();
-    items.forEach((p) => { delete p.deletedAt; p.status = 'closed';
-      if (!data.profiles.some((x) => x.id === p.id)) data.profiles.push(p); });
-    data.recycle = [];
-    await persistAll(); renderSection();
-    toast('Profiles restored', items.length + ' profile(s) are back in your profile list.', 'success');
+  if (restoreAll) restoreAll.addEventListener('click', () => {
+    confirmModal('Restore all profiles?', 'All ' + data.recycle.length + ' profile(s) in the Recycle Bin will be restored to your profile list.', 'Restore All', async () => {
+      const items = data.recycle.slice();
+      items.forEach((p) => { delete p.deletedAt; p.status = 'closed';
+        if (!data.profiles.some((x) => x.id === p.id)) data.profiles.push(p); });
+      data.recycle = [];
+      await persistAll(); renderSection();
+      toast('Profiles restored', items.length + ' profile(s) are back in your profile list.', 'success');
+    });
   });
   $$('[data-restore]', c).forEach((b) => b.addEventListener('click', async () => {
     const id = b.getAttribute('data-restore');
@@ -1678,7 +1680,7 @@ function viewSettings(c) {
     '<span class="switch"><input type="checkbox" id="settingsDevModeToggle"' +
     (data.settings.developerMode ? ' checked' : '') + '><span class="switch-track"></span></span></label></div>' +
     '<div class="setting-row"><div><h4>App version</h4><p>Orbit Browser ' + esc(appInfo.version || '—') +
-    '<br>What\'s new in 2.2.5: drag/Ctrl/Shift select, right-click menu, bulk proxy, random fingerprints, Update this app button, faster parallel update download.' +
+    '<br>What\'s new in 2.2.6: Restore All now asks before restoring, and update download shows every percent.' +
     (updateState.available ? '<br><strong>Update available' + (updateState.version ? ': version ' + esc(updateState.version) : '') + '</strong>' : '') +
     '</p></div><div style="display:flex;gap:9px;flex-wrap:wrap">' +
     '<button type="button" class="btn" id="checkUpdateBtn"' + (updateState.checking ? ' disabled' : '') + '>' +

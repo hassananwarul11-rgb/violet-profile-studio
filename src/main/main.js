@@ -921,7 +921,7 @@ async function installUpdate(payload) {
     let lastPct = -1;
     try {
       installer = await downloadUpdate(info, (pct) => {
-        if (pct !== lastPct && pct % 10 === 0) {
+        if (pct !== lastPct) {
           lastPct = pct;
           send('update:progress', { percent: pct });
         }
