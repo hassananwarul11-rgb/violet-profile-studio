@@ -349,3 +349,7 @@ tbody tr{user-select:none}
 .side-ico{display:inline-flex;align-items:center;justify-content:center}
 .logout-ico{width:18px;height:18px;flex:none;vertical-align:-3px}
 .dropdown-item .logout-ico{width:17px;height:17px}
+
+.nav-ico{width:18px;height:18px;flex:none}
+.side-item{gap:11px}
+.toolbar .hint{flex:1 1 220px}

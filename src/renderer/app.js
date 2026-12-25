@@ -83,7 +83,7 @@ function fpLabel(p) {
   const parts = [f.os, f.screen].filter(Boolean);
   return parts.length ? parts.join(' · ') : 'Unique fingerprint';
 }
-let dragSelect = null; // {anchor, rows, moved}
+let dragSelect = null; let lastClickedIdx = null; // {anchor, rows, moved}
 function closeContextMenu() { const m = $('#ctxMenu'); if (m) m.remove(); }
 
 
@@ -553,7 +553,10 @@ function viewProfiles(c) {
     '<select class="select" id="groupFilter" aria-label="All Groups">' +
     '<option value="all"' + (groupFilter === 'all' ? ' selected' : '') + '>All Groups</option>' +
     data.groups.map((g) => '<option value="' + esc(g) + '"' + (groupFilter === g ? ' selected' : '') + '>' + esc(g) + '</option>').join('') +
-    '</select></div>';
+    '</select>' +
+    '<button type="button" class="btn btn-sm" id="selectAllBtn">Select All</button>' +
+    '<button type="button" class="btn btn-sm" id="clearSelBtn">Clear</button>' +
+    '<span class="hint">Drag, Ctrl+click ya Shift+click se select karo, right-click par menu khulega.</span></div>';
 
   if (!rows.length) {
     html += emptyState('🔍', 'No profiles match', 'No profile matches your search or filters. Try clearing the search or choosing All Status / All Groups.', '');
@@ -620,7 +623,7 @@ function viewProfiles(c) {
   };
   rowEls.forEach((tr, idx) => {
     tr.addEventListener('mousedown', (e) => {
-      if (e.button !== 0 || e.target.closest('button,input,label,select,a')) return;
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.target.closest('button,input,label,select,a')) return;
       dragSelect = { anchor: idx, moved: false, base: new Set(selected) };
       e.preventDefault();
     });
@@ -637,7 +640,14 @@ function viewProfiles(c) {
       if (e.target.closest('button,input,label,select,a')) return;
       if (tr.dataset.dragged) { delete tr.dataset.dragged; return; }
       const id = tr.getAttribute('data-row');
-      selected.has(id) ? selected.delete(id) : selected.add(id);
+      if (e.shiftKey && lastClickedIdx !== null) {
+        const lo = Math.min(lastClickedIdx, idx), hi = Math.max(lastClickedIdx, idx);
+        for (let i = lo; i <= hi; i++) selected.add(rows[i].id);
+      } else {
+        // plain click aur Ctrl+click dono toggle karte hain, beech wali selection rehti hai
+        selected.has(id) ? selected.delete(id) : selected.add(id);
+      }
+      lastClickedIdx = idx;
       renderSection();
     });
     tr.addEventListener('contextmenu', (e) => {
@@ -670,6 +680,10 @@ function viewProfiles(c) {
     if (p && p.proxy) { p.proxy.enabled = t.checked; persistAll(); renderSection();
       toast('Proxy ' + (t.checked ? 'ON' : 'OFF'), p.name + ' will ' + (t.checked ? 'use its proxy' : 'connect without a proxy') + ' next time it opens.'); }
   }));
+  const saBtn = $('#selectAllBtn', c);
+  if (saBtn) saBtn.addEventListener('click', () => { rows.forEach((p) => selected.add(p.id)); renderSection(); });
+  const csBtn = $('#clearSelBtn', c);
+  if (csBtn) csBtn.addEventListener('click', () => { selected.clear(); renderSection(); });
   const bulkBtn = $('#openSelectedBtn', c);
   if (bulkBtn) bulkBtn.addEventListener('click', openSelected);
   const bpBtn = $('#bulkProxyBtn', c);
@@ -1218,7 +1232,11 @@ function tagModal() {
 }
 function viewRecycle(c) {
   c.innerHTML =
-    '<div class="section-head"><div><h3>Recycle Bin</h3><p>Deleted profiles wait here. Restore them, or delete them permanently.</p></div></div>' +
+    '<div class="section-head"><div><h3>Recycle Bin</h3><p>Deleted profiles wait here. Restore them, or delete them permanently.</p></div>' +
+    (data.recycle.length ? '<div class="head-actions">' +
+      '<button type="button" class="btn btn-soft" id="restoreAllBtn">Restore All (' + data.recycle.length + ')</button>' +
+      '<button type="button" class="btn btn-danger" id="emptyAllBtn">Empty All (' + data.recycle.length + ')</button></div>' : '') +
+    '</div>' +
     (data.recycle.length
       ? data.recycle.map((p) =>
           '<div class="list-row"><div class="list-row-main"><strong>' + esc(p.name) + '</strong>' +
@@ -1228,6 +1246,24 @@ function viewRecycle(c) {
           '<button type="button" class="btn btn-danger btn-sm" data-purge="' + p.id + '">Delete Permanently</button>' +
           '</div></div>').join('')
       : emptyState('♻', 'Recycle Bin is empty', 'Profiles you delete will appear here, so nothing is lost by mistake.', ''));
+  const emptyAll = $('#emptyAllBtn', c);
+  if (emptyAll) emptyAll.addEventListener('click', () => {
+    confirmModal('Empty Recycle Bin?', 'All ' + data.recycle.length + ' profile(s) in the Recycle Bin and their saved sessions will be deleted forever. This cannot be undone.', 'Empty All', async () => {
+      const n = data.recycle.length;
+      data.recycle = [];
+      await persistAll(); renderSection();
+      toast('Recycle Bin emptied', n + ' profile(s) deleted permanently.');
+    });
+  });
+  const restoreAll = $('#restoreAllBtn', c);
+  if (restoreAll) restoreAll.addEventListener('click', async () => {
+    const items = data.recycle.slice();
+    items.forEach((p) => { delete p.deletedAt; p.status = 'closed';
+      if (!data.profiles.some((x) => x.id === p.id)) data.profiles.push(p); });
+    data.recycle = [];
+    await persistAll(); renderSection();
+    toast('Profiles restored', items.length + ' profile(s) are back in your profile list.', 'success');
+  });
   $$('[data-restore]', c).forEach((b) => b.addEventListener('click', async () => {
     const id = b.getAttribute('data-restore');
     const p = data.recycle.find((x) => x.id === id);
