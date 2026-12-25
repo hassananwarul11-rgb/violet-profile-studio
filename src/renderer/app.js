@@ -477,20 +477,29 @@ function renderSidePlan() {
   rb.hidden = !data.recycle.length;
   rb.textContent = data.recycle.length;
 }
-function renderSection() {
+function renderSection(keepScroll) {
   if (['profiles','account','upgrade','team'].includes(section)) refreshPlan(false);
   $('#pageTitle').textContent = SECTION_TITLES[section] || 'Orbit Browser';
   $$('#sideNav .side-item, .side-bottom .side-item').forEach((b) =>
     b.classList.toggle('active', b.getAttribute('data-section') === section));
   renderSidePlan();
   const c = $('#content');
+  const prevScroll = keepScroll ? c.scrollTop : 0;
+  const prevTable = keepScroll ? c.querySelector('.table-scroll') : null;
+  const prevTableScroll = prevTable ? prevTable.scrollTop : 0;
   const views = {
     profiles: viewProfiles, groups: viewGroups, tags: viewTags, recycle: viewRecycle,
     proxies: viewProxies, extensions: viewExtensions, team: viewTeam,
     settings: viewSettings, howto: viewHowTo, upgrade: viewUpgrade, account: viewAccount,
   };
   (views[section] || viewProfiles)(c);
-  c.scrollTop = 0;
+  if (keepScroll) {
+    c.scrollTop = prevScroll;
+    const ts = c.querySelector('.table-scroll');
+    if (ts) ts.scrollTop = prevTableScroll;
+  } else {
+    c.scrollTop = 0;
+  }
 }
 function emptyState(icon, title, body, actionsHtml) {
   return '<div class="empty-state"><div class="empty-ico">' + icon + '</div><h3>' + esc(title) + '</h3><p>' +
@@ -609,7 +618,7 @@ function viewProfiles(c) {
 
   $('#checkAll', c).addEventListener('change', (e) => {
     rows.forEach((p) => e.target.checked ? selected.add(p.id) : selected.delete(p.id));
-    renderSection();
+    renderSection(true);
   });
   const rowEls = $$('[data-row]', c);
   const paintSelection = () => {
@@ -649,7 +658,7 @@ function viewProfiles(c) {
         selected.has(id) ? selected.delete(id) : selected.add(id);
       }
       lastClickedIdx = idx;
-      renderSection();
+      renderSection(true);
     });
     tr.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -664,12 +673,12 @@ function viewProfiles(c) {
     dragSelect = null;
     if (wasDrag) {
       rowEls.forEach((tr) => { tr.dataset.dragged = '1'; });
-      renderSection();
+      renderSection(true);
     }
   }, { once: true });
   $$('[data-check]', c).forEach((cb) => cb.addEventListener('change', () => {
     cb.checked ? selected.add(cb.getAttribute('data-check')) : selected.delete(cb.getAttribute('data-check'));
-    renderSection();
+    renderSection(true);
   }));
   $$('[data-open-profile]', c).forEach((b) => b.addEventListener('click', () => openProfile(b.getAttribute('data-open-profile'))));
   $$('[data-close-profile]', c).forEach((b) => b.addEventListener('click', () => closeProfile(b.getAttribute('data-close-profile'))));
@@ -682,9 +691,9 @@ function viewProfiles(c) {
       toast('Proxy ' + (t.checked ? 'ON' : 'OFF'), p.name + ' will ' + (t.checked ? 'use its proxy' : 'connect without a proxy') + ' next time it opens.'); }
   }));
   const saBtn = $('#selectAllBtn', c);
-  if (saBtn) saBtn.addEventListener('click', () => { rows.forEach((p) => selected.add(p.id)); renderSection(); });
+  if (saBtn) saBtn.addEventListener('click', () => { rows.forEach((p) => selected.add(p.id)); renderSection(true); });
   const csBtn = $('#clearSelBtn', c);
-  if (csBtn) csBtn.addEventListener('click', () => { selected.clear(); renderSection(); });
+  if (csBtn) csBtn.addEventListener('click', () => { selected.clear(); renderSection(true); });
   const bulkBtn = $('#openSelectedBtn', c);
   if (bulkBtn) bulkBtn.addEventListener('click', openSelected);
   const bpBtn = $('#bulkProxyBtn', c);
@@ -819,8 +828,8 @@ function showProfileContextMenu(x, y, rows) {
     else if (act === 'open-all') { selected = new Set(rows.map((p) => p.id)); openIds(Array.from(selected)); }
     else if (act === 'proxy') setProxyModal(Array.from(selected));
     else if (act === 'fingerprint') randomFingerprintSelected();
-    else if (act === 'select-all') { rows.forEach((p) => selected.add(p.id)); renderSection(); }
-    else if (act === 'clear') { selected.clear(); renderSection(); }
+    else if (act === 'select-all') { rows.forEach((p) => selected.add(p.id)); renderSection(true); }
+    else if (act === 'clear') { selected.clear(); renderSection(true); }
   }));
   setTimeout(() => {
     document.addEventListener('mousedown', function off(e) {
@@ -1680,7 +1689,7 @@ function viewSettings(c) {
     '<span class="switch"><input type="checkbox" id="settingsDevModeToggle"' +
     (data.settings.developerMode ? ' checked' : '') + '><span class="switch-track"></span></span></label></div>' +
     '<div class="setting-row"><div><h4>App version</h4><p>Orbit Browser ' + esc(appInfo.version || '—') +
-    '<br>What\'s new in 2.2.6: Restore All now asks before restoring, and update download shows every percent.' +
+    '<br>What\'s new in 2.2.7: selecting profiles no longer makes the list jump back to the top.' +
     (updateState.available ? '<br><strong>Update available' + (updateState.version ? ': version ' + esc(updateState.version) : '') + '</strong>' : '') +
     '</p></div><div style="display:flex;gap:9px;flex-wrap:wrap">' +
     '<button type="button" class="btn" id="checkUpdateBtn"' + (updateState.checking ? ' disabled' : '') + '>' +
