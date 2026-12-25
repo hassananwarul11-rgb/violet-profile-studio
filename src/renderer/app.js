@@ -72,6 +72,15 @@ function isUnlimitedPlan() {
   return lim.profiles < 0 && lim.openingsPerDay < 0 && lim.newPerDay < 0;
 }
 function fmtLimit(v) { return v < 0 ? 'Unlimited' : String(v); }
+function planExpiryLabel() {
+  if (!data.planExpires) return 'No expiry';
+  const d = new Date(data.planExpires);
+  if (Number.isNaN(d.getTime())) return 'No expiry';
+  return 'Expires ' + d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+function planDisplayName() {
+  return isUnlimitedPlan() ? 'Unlimited · ' + planExpiryLabel() : plan().name;
+}
 let planRefreshAt = 0, planRefreshing = false;
 async function refreshPlan(force) {
   if (!api || !api.account || !api.account.refreshPlan || !data.user) return;
@@ -83,6 +92,7 @@ async function refreshPlan(force) {
     if (res && res.ok) {
       planRefreshAt = Date.now();
       const changed = data.plan !== res.plan ||
+        data.planExpires !== (res.plan_expires || null) ||
         JSON.stringify(data.customLimits || null) !== JSON.stringify(res.limits || null);
       data.plan = res.plan || data.plan;
       if (res.limits) data.customLimits = res.limits;
@@ -433,7 +443,7 @@ function renderAccount() {
 }
 function renderSidePlan() {
   const p = plan(), lim = limits(), unlim = isUnlimitedPlan();
-  $('#sidePlan').innerHTML = '<strong>' + esc(unlim ? 'Unlimited' : p.name) + ' Plan</strong><br>' +
+  $('#sidePlan').innerHTML = '<strong>' + esc(unlim ? planDisplayName() : p.name + ' Plan') + '</strong><br>' +
     data.profiles.length + ' / ' + fmtLimit(lim.profiles) + ' profiles<br>' +
     usage().openingsToday + ' / ' + fmtLimit(lim.openingsPerDay) + ' openings today' +
     (unlim ? '' : '<button type="button" class="btn btn-primary btn-sm" id="sideUpgrade">Upgrade Plan</button>');
@@ -1590,11 +1600,11 @@ function viewHowTo(c) {
 /* ---------------- profile settings (account) ---------------- */
 function planCardHtml() {
   const lim = limits(), unlim = isUnlimitedPlan();
-  const exp = data.planExpires ? new Date(data.planExpires).toLocaleDateString() : 'No expiry';
+  const exp = planExpiryLabel();
   const row = (label, v) => '<div class="summary-line"><span>' + label + '</span><strong>' + fmtLimit(v) + '</strong></div>';
   return '<div class="card" style="margin-bottom:16px"><h3 style="margin-bottom:6px">Current Plan: ' +
-    esc(unlim ? 'Unlimited' : plan().name) + '</h3>' +
-    '<p class="hint" style="margin-bottom:12px">Plan aur quota server se fresh aata hai. Expiry: ' + esc(exp) + '</p>' +
+    esc(unlim ? planDisplayName() : plan().name) + '</h3>' +
+    '<p class="hint" style="margin-bottom:12px">Plan aur quota server se fresh aata hai. ' + esc(exp) + '</p>' +
     row('Profiles', lim.profiles) + row('New profiles / day', lim.newPerDay) +
     row('Openings / day', lim.openingsPerDay) + row('Team members', lim.team) + '</div>';
 }
@@ -1687,7 +1697,7 @@ function viewUpgrade(c) {
   const networkName = upgradeState.network === 'trc20' ? 'USDT — TRC20 (Tron network)' : 'USDT — BEP20 (BNB Smart Chain)';
 
   c.innerHTML =
-    '<div class="section-head"><div><h3>Upgrade Plan</h3><p>You are on the <strong>' + esc(isUnlimitedPlan() ? 'Unlimited' : plan().name) +
+    '<div class="section-head"><div><h3>Upgrade Plan</h3><p>You are on the <strong>' + esc(planDisplayName()) +
     '</strong> plan. Choose a plan and duration — every price below updates live.</p></div></div>' +
 
     '<div class="duration-row" role="group" aria-label="Duration">' +
