@@ -1495,7 +1495,7 @@ function viewSettings(c) {
     '<span class="switch"><input type="checkbox" id="settingsDevModeToggle"' +
     (data.settings.developerMode ? ' checked' : '') + '><span class="switch-track"></span></span></label></div>' +
     '<div class="setting-row"><div><h4>App version</h4><p>Orbit Browser ' + esc(appInfo.version || '—') +
-    '<br>What\'s new in 2.1.0: Recycle Bin fix — a profile now shows in one place only.' +
+    '<br>What\'s new in 2.1.1: smoother, more reliable in-app updates.' +
     (updateState.available ? '<br><strong>Update available' + (updateState.version ? ': version ' + esc(updateState.version) : '') + '</strong>' : '') +
     '</p></div><div style="display:flex;gap:9px;flex-wrap:wrap">' +
     '<button type="button" class="btn" id="checkUpdateBtn"' + (updateState.checking ? ' disabled' : '') + '>' +
