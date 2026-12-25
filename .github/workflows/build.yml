@@ -1,11 +1,8 @@
-# Orbit Browser (Electron) — Windows build + release
-# Repo path: .github/workflows/build.yml  (purani Python workflow ko REPLACE karegi)
-# Release tareeqa: version bump package.json mein + tag v<version> push.
-# workflow_dispatch = sirf test build, artifact milega, release NAHI banegi.
 name: Build Orbit Browser (Electron, Windows)
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -15,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write # tag par GitHub Release publish karne ke liye
+  contents: write
 
 concurrency:
   group: electron-build-${{ github.ref }}
@@ -28,16 +25,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Determine version (tag se, warna input/package.json)
+      - name: Determine version and release state
         id: version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $version = ""
           if ($env:GITHUB_REF -like "refs/tags/v*") {
@@ -49,38 +41,62 @@ jobs:
             $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           }
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
-            throw "Version semver nahi hai: $version (tag misaal: v2.1.1)"
+            throw "Version semver nahi hai: $version"
+          }
+          $tag = "v$version"
+          $releaseExists = "false"
+          if ($env:GITHUB_EVENT_NAME -eq "push" -and $env:GITHUB_REF -eq "refs/heads/main") {
+            gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+            if ($LASTEXITCODE -eq 0) { $releaseExists = "true" }
           }
           "version=$version" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Building Orbit Browser $version"
+          "tag=$tag" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_exists=$releaseExists" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Orbit Browser $version tag $tag release_exists=$releaseExists"
 
-      - name: Sync package.json version to tag
+      - name: Release pehle se hai, build skip
+        if: steps.version.outputs.release_exists == 'true'
+        shell: pwsh
+        run: Write-Host "Release ${{ steps.version.outputs.tag }} pehle se mojood hai, naya build nahi hoga."
+
+      - name: Set up Node
+        if: steps.version.outputs.release_exists != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Sync package.json version
+        if: steps.version.outputs.release_exists != 'true'
         shell: pwsh
         run: |
           npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --allow-same-version
           if ($LASTEXITCODE -ne 0) { throw "npm version fail" }
 
-      - name: Verify binary assets mojood hain
+      - name: Verify binary assets
+        if: steps.version.outputs.release_exists != 'true'
         shell: pwsh
         run: |
           foreach ($f in @("assets/icon.ico", "assets/ad.mp4")) {
-            if (-not (Test-Path $f)) {
-              throw "$f repo mein nahi hai. Ye binary files connector se push nahi hotin - GitHub web Upload files se assets/ mein ek dafa upload karo."
-            }
+            if (-not (Test-Path $f)) { throw "$f repo mein nahi hai" }
             Write-Host "$f : $((Get-Item $f).Length) bytes"
           }
 
-      - name: Install dependencies (lock file se)
+      - name: Install dependencies
+        if: steps.version.outputs.release_exists != 'true'
         shell: pwsh
         run: |
           npm ci
-          if ($LASTEXITCODE -ne 0) { throw "npm ci fail - package-lock.json package.json se sync karo" }
+          if ($LASTEXITCODE -ne 0) { throw "npm ci fail" }
 
       - name: Syntax check
+        if: steps.version.outputs.release_exists != 'true'
         shell: pwsh
         run: npm run check
 
-      - name: Build NSIS installer (unsigned; SignPath baad mein)
+      - name: Build NSIS installer
+        if: steps.version.outputs.release_exists != 'true'
         shell: pwsh
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -88,15 +104,13 @@ jobs:
           npx electron-builder --win nsis --publish never
           if ($LASTEXITCODE -ne 0) { throw "electron-builder fail" }
 
-      - name: Verify installer + SHA256
+      - name: Verify installer and SHA256
+        if: steps.version.outputs.release_exists != 'true'
         id: installer
         shell: pwsh
         run: |
           $exe = "dist/OrbitBrowser-Setup-${{ steps.version.outputs.version }}.exe"
-          if (-not (Test-Path $exe)) {
-            Get-ChildItem dist -Recurse | Select-Object FullName, Length
-            throw "Installer nahi mila: $exe"
-          }
+          if (-not (Test-Path $exe)) { throw "Installer nahi mila: $exe" }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item $exe).Length
           Write-Host "Installer: $exe ($size bytes)"
@@ -104,7 +118,8 @@ jobs:
           "sha256=$hash" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           "size=$size" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Upload test artifact (hamesha)
+      - name: Upload test artifact
+        if: steps.version.outputs.release_exists != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: OrbitBrowser-${{ steps.version.outputs.version }}-windows
@@ -112,10 +127,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish GitHub Release (sirf tag par)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release and tag
+        if: steps.version.outputs.release_exists != 'true' && github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: Orbit Browser ${{ steps.version.outputs.version }}
           generate_release_notes: true
           body: |
