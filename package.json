@@ -1,0 +1,55 @@
+{
+  "author": "Orbit Browser",
+  "build": {
+    "appId": "OrbitBrowser.App",
+    "asar": true,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/ad.mp4",
+      "assets/icon.ico",
+      "package.json",
+      "!src/**/*.bak*"
+    ],
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "oneClick": false,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "shortcutName": "Orbit Browser",
+      "uninstallDisplayName": "Orbit Browser"
+    },
+    "productName": "Orbit Browser",
+    "win": {
+      "artifactName": "OrbitBrowser-Setup-${version}.exe",
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "nsis"
+        }
+      ]
+    }
+  },
+  "description": "Orbit Browser \u2014 separate browser profiles, groups, tags, proxies, extensions and team workspaces.",
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "license": "MIT",
+  "main": "src/main/main.js",
+  "name": "orbit-browser",
+  "scripts": {
+    "check": "node --check src/main/main.js && node --check src/main/core.js && node --check src/preload.js && node --check src/renderer/app.js",
+    "dist": "electron-builder --win nsis",
+    "pack": "electron-builder --win --dir",
+    "start": "electron ."
+  },
+  "version": "2.1.0"
+}

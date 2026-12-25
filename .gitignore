@@ -9,3 +9,5 @@ engine/
 cache/
 account/
 *.log
+node_modules/
+.tmp/

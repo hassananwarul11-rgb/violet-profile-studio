@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="violet">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' file: blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Orbit Browser</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ============ AUTH (small login/register box) ============ -->
+<section id="authView" class="auth-view" hidden>
+  <div class="auth-card">
+    <div class="auth-logo" aria-hidden="true"><span class="logo-orbit"></span></div>
+    <h1 class="auth-title">Orbit Browser</h1>
+    <p class="auth-sub" id="authSub">Sign in to your account</p>
+
+    <div class="auth-tabs" role="tablist">
+      <button type="button" id="tabLogin" class="auth-tab active">Login</button>
+      <button type="button" id="tabRegister" class="auth-tab">Register</button>
+    </div>
+
+    <form id="authForm" novalidate>
+      <label class="field" id="nameField" hidden>
+        <span>Full name</span>
+        <input id="authName" type="text" autocomplete="name" placeholder="Your name">
+      </label>
+      <label class="field">
+        <span>Email</span>
+        <input id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" required>
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input id="authPassword" type="password" autocomplete="current-password" placeholder="Your password" required>
+      </label>
+      <p class="form-error" id="authError" hidden></p>
+      <button type="submit" class="btn btn-primary btn-block" id="authSubmit">Login</button>
+    </form>
+    <p class="auth-note">You stay signed in on this computer until you log out yourself.</p>
+    <p class="demo-note" id="authDemoNote" hidden>Browser preview — demo data only (window.orbit API not available).</p>
+  </div>
+</section>
+
+<!-- ============ APP SHELL ============ -->
+<div id="appView" class="app-shell" hidden>
+  <aside class="sidebar" id="sidebar">
+    <div class="side-brand">
+      <span class="logo-orbit logo-orbit-sm" aria-hidden="true"></span>
+      <span class="side-brand-text">Orbit<strong>Browser</strong></span>
+    </div>
+    <nav class="side-nav" id="sideNav" aria-label="Main">
+      <button type="button" class="side-item active" data-section="profiles"><span class="side-ico">▦</span><span class="side-label">Browser Profile</span></button>
+      <button type="button" class="side-item" data-section="groups"><span class="side-ico">▤</span><span class="side-label">Profile Group</span></button>
+      <button type="button" class="side-item" data-section="tags"><span class="side-ico">⬡</span><span class="side-label">Tag Management</span></button>
+      <button type="button" class="side-item" data-section="recycle"><span class="side-ico">♻</span><span class="side-label">Recycle Bin</span><span class="side-badge" id="recycleBadge" hidden>0</span></button>
+      <button type="button" class="side-item" data-section="proxies"><span class="side-ico">⇄</span><span class="side-label">Proxy Resources</span></button>
+      <button type="button" class="side-item" data-section="extensions"><span class="side-ico">⬢</span><span class="side-label">Extension Management</span></button>
+      <button type="button" class="side-item" data-section="team"><span class="side-ico">👥</span><span class="side-label">Team Management</span></button>
+      <button type="button" class="side-item" data-section="settings"><span class="side-ico">⚙</span><span class="side-label">Settings</span></button>
+    </nav>
+    <div class="side-plan" id="sidePlan"></div>
+    <div class="side-bottom">
+      <button type="button" class="side-item" data-section="howto"><span class="side-ico">▶</span><span class="side-label">How to Use</span></button>
+      <button type="button" class="side-item side-logout" id="sideLogout"><span class="side-ico">⏻</span><span class="side-label">Logout</span></button>
+    </div>
+  </aside>
+
+  <div class="main-col">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h2 class="page-title" id="pageTitle">Browser Profile</h2>
+        <span class="demo-pill" id="demoPill" hidden>Demo data — browser preview</span>
+      </div>
+      <div class="topbar-right">
+        <button type="button" class="btn btn-upgrade" id="upgradeBtn">★ Upgrade Plan</button>
+
+        <div class="menu-wrap">
+          <button type="button" class="icon-btn" id="themeBtn" title="Change theme" aria-label="Change theme">🎨</button>
+          <div class="dropdown dropdown-theme" id="themeMenu" hidden></div>
+        </div>
+
+        <div class="menu-wrap">
+          <button type="button" class="icon-btn bell-btn" id="bellBtn" title="Notifications" aria-label="Notifications">
+            🔔<span class="bell-dot" id="bellDot" hidden></span>
+          </button>
+          <span class="bell-state" id="bellState">ON</span>
+          <div class="dropdown dropdown-bell" id="bellMenu" hidden>
+            <div class="dropdown-head">
+              <strong>Notifications</strong>
+              <label class="switch-row">
+                <span id="bellToggleLabel">Notifications ON</span>
+                <span class="switch"><input type="checkbox" id="bellToggle"><span class="switch-track"></span></span>
+              </label>
+            </div>
+            <div class="notif-list" id="notifList"></div>
+          </div>
+        </div>
+
+        <div class="menu-wrap">
+          <button type="button" class="account-btn" id="accountBtn">
+            <span class="avatar" id="accountAvatar">O</span>
+            <span class="account-name" id="accountName">Account</span>
+            <span class="chev">▾</span>
+          </button>
+          <div class="dropdown dropdown-account" id="accountMenu" hidden>
+            <button type="button" class="dropdown-item" id="menuProfileSettings">👤 Profile Settings</button>
+            <button type="button" class="dropdown-item" id="menuSettings">⚙ Settings</button>
+            <div class="dropdown-sep"></div>
+            <button type="button" class="dropdown-item danger" id="menuLogout">⏻ Logout</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="content" id="content"><!-- sections rendered by app.js --></main>
+  </div>
+</div>
+
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
