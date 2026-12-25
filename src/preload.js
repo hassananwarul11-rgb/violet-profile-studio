@@ -5,7 +5,7 @@
  * dono taraf ka code apni jagah saaf rahe. Password yahan store nahi hota. */
 const { contextBridge, ipcRenderer } = require('electron');
 
-const EVENT_CHANNELS = ['engine:progress', 'update:available', 'profile:closed', 'toast', 'account:refresh-plan', 'data:refresh'];
+const EVENT_CHANNELS = ['engine:progress', 'update:available', 'update:progress', 'profile:closed', 'toast', 'account:refresh-plan', 'data:refresh'];
 const THEME_ID = { 'Violet Orbit': 'violet', 'Navy Classic': 'navy', 'Teal Emerald': 'teal', 'Orange Dark': 'orange', 'Light Clean': 'light' };
 const THEME_NAME = { violet: 'Violet Orbit', navy: 'Navy Classic', teal: 'Teal Emerald', orange: 'Orange Dark', light: 'Light Clean' };
 

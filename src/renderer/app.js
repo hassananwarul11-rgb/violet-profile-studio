@@ -1647,6 +1647,267 @@ function viewSettings(c) {
   c.innerHTML =
     '<div class="section-head"><div><h3>Settings</h3><p>Notifications, theme colours, the browser engine and app updates.</p></div></div>' +
     '<div class="grid grid-2">' +
+
+    '<div class="card"><h3 style="margin-bottom:6px">Browser Engine</h3>' +
+    '<p class="hint">Orbit Browser comes with nothing preinstalled — the engine is downloaded by the app itself, one time.</p>' +
+    '<div class="progress-wrap"><div class="progress-top"><span>' +
+    (engine.installed ? 'Engine installed' : engine.downloading ? 'Downloading engine…' : 'Engine not downloaded') +
+    '</span><span id="enginePct">' + (engine.installed ? '100%' : Math.round(engine.percent) + '%') + '</span></div>' +
+    '<div class="progress-bar"><div class="progress-fill" id="engineFill" style="width:' +
+    (engine.installed ? 100 : Math.min(100, engine.percent)) + '%"></div></div>' +
+    '<p class="progress-note" id="engineNote"></p></div>' +
+    '<div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">' +
+    (engine.installed
+      ? '<span class="chip">✓ Ready to create and open profiles</span>'
+      : '<button type="button" class="btn btn-primary" id="downloadEngineBtn"' + (engine.downloading ? ' disabled' : '') + '>' +
+        (engine.downloading ? 'Downloading…' : '⬇ Download Engine') + '</button>') +
+    '</div></div>' +
+
+    '<div class="card"><h3 style="margin-bottom:6px">Notifications</h3>' +
+    '<div class="setting-row"><div><h4>Orbit Browser notifications</h4>' +
+    '<p>Welcome messages, engine download and update alerts. Currently <strong>' + (on ? 'ON' : 'OFF') + '</strong>.</p></div>' +
+    '<label class="switch-row"><span>' + (on ? 'ON' : 'OFF') + '</span>' +
+    '<span class="switch"><input type="checkbox" id="settingsNotifToggle"' + (on ? ' checked' : '') + '><span class="switch-track"></span></span></label></div>' +
+    '<div class="setting-row"><div><h4>Saves PC space</h4>' +
+    '<p>Orbit Browser keeps your PC light automatically, so your profiles take less space.</p></div>' +
+    '<span class="chip">Always on</span></div>' +
+    '<div class="setting-row"><div><h4>Developer Mode (all profiles)</h4>' +
+    '<p>Enable Developer mode on chrome://extensions in every profile. Applies when a profile opens. Currently <strong>' +
+    (data.settings.developerMode ? 'ON' : 'OFF') + '</strong>.</p></div>' +
+    '<label class="switch-row"><span>' + (data.settings.developerMode ? 'ON' : 'OFF') + '</span>' +
+    '<span class="switch"><input type="checkbox" id="settingsDevModeToggle"' +
+    (data.settings.developerMode ? ' checked' : '') + '><span class="switch-track"></span></span></label></div>' +
+    '<div class="setting-row"><div><h4>App version</h4><p>Orbit Browser ' + esc(appInfo.version || '—') +
+    '<br>What\'s new in 2.2.5: drag/Ctrl/Shift select, right-click menu, bulk proxy, random fingerprints, Update this app button, faster parallel update download.' +
+    (updateState.available ? '<br><strong>Update available' + (updateState.version ? ': version ' + esc(updateState.version) : '') + '</strong>' : '') +
+    '</p></div><div style="display:flex;gap:9px;flex-wrap:wrap">' +
+    '<button type="button" class="btn" id="checkUpdateBtn"' + (updateState.checking ? ' disabled' : '') + '>' +
+    (updateState.checking ? 'Checking…' : 'Check for Updates') + '</button>' +
+    (updateState.available ? '<button type="button" class="btn btn-primary" id="installUpdateBtn">Install Update</button>' : '') +
+    '</div></div></div>' +
+
+    '<div class="card" style="grid-column:1/-1"><h3 style="margin-bottom:6px">Theme Colours</h3>' +
+    '<p class="hint">Pick a theme — the whole app changes instantly and your choice is saved.</p>' +
+    '<div class="theme-grid">' +
+    Object.keys(THEMES).map((id) =>
+      '<button type="button" class="theme-card' + (data.theme === id ? ' active' : '') + '" data-theme-card="' + id + '">' +
+      themeSwatches(id) + '<strong>' + esc(THEMES[id].name) + '</strong>' +
+      '<span>' + (data.theme === id ? 'Active theme' : 'Click to apply') + '</span></button>').join('') +
+    '</div></div>' +
+    '</div>';
+
+  renderEngineProgress();
+  const dl = $('#downloadEngineBtn', c);
+  if (dl) dl.addEventListener('click', startEngineDownload);
+  $('#settingsNotifToggle', c).addEventListener('change', (e) => { setNotifications(e.target.checked); renderSection(); });
+  const sdm = $('#settingsDevModeToggle', c);
+  if (sdm) sdm.addEventListener('change', async () => { await setDeveloperMode(sdm.checked); renderSection(); });
+  $$('[data-theme-card]', c).forEach((b) => b.addEventListener('click', () => {
+    applyTheme(b.getAttribute('data-theme-card'), true);
+    toast('Theme changed', THEMES[data.theme].name + ' is now active.');
+  }));
+  $('#checkUpdateBtn', c).addEventListener('click', async () => {
+    updateState.checking = true; renderSection();
+    try {
+      if (api && api.update && api.update.check) {
+        const res = await api.update.check();
+        if (res && (res.available || res.updateAvailable)) {
+          updateState.available = true; updateState.version = res.version || '';
+          toast('Update available', 'A new Orbit Browser version is ready to install.');
+        } else {
+          updateState.available = false;
+          toast('You are up to date', 'Orbit Browser ' + (appInfo.version || '') + ' is the latest version.', 'success');
+        }
+      } else {
+        toast('Updates', 'Update checks run in the Orbit Browser app (browser preview cannot check).');
+      }
+    } catch (ex) {
+      toast('Update check failed', (ex && ex.message) || 'Please check your internet connection and try again.', 'error');
+    } finally {
+      updateState.checking = false;
+      renderUpdateButton();
+      if (section === 'settings') renderSection();
+    }
+  });
+  const install = $('#installUpdateBtn', c);
+  if (install) install.addEventListener('click', () => installUpdateFlow(install));
+}
+
+function renderUpdateButton() {
+  const b = $('#sideUpdateBtn');
+  if (!b) return;
+  b.hidden = !updateState.available;
+  const label = $('#sideUpdateLabel');
+  if (label && !b.disabled) label.textContent = 'Update this app' + (updateState.version ? ' ' + updateState.version : '');
+}
+async function installUpdateFlow(btn) {
+  const label = btn ? btn.querySelector('.side-label') : null;
+  if (btn) { btn.disabled = true; if (label) label.textContent = 'Installing…'; else btn.textContent = 'Installing…'; }
+  try {
+    if (api && api.update && api.update.install) {
+      const res = await api.update.install();
+      if (!res || res.ok === false) throw new Error((res && res.error) || 'Update failed. Please try again.');
+    }
+    toast('Installing update', 'Orbit Browser will restart when the update is ready.');
+  } catch (ex) {
+    toast('Update failed', (ex && ex.message) || 'Please try again later.', 'error');
+    if (btn) { btn.disabled = false; if (label) renderUpdateButton(); else btn.textContent = 'Install Update'; }
+  }
+}
+/* ---------------- how to use ---------------- */
+function viewHowTo(c) {
+  const steps = [
+    ['Sign up or log in', 'Create your account once. You stay signed in on this computer until you log out yourself.'],
+    ['Download the engine', 'Nothing is preinstalled. After sign-up, click Download Engine in the notification (or in Settings) and wait for the progress bar to reach 100%.'],
+    ['Create a profile', 'Use Create Profile for full control (Profile → Fingerprint → Proxy), or Quick Create to make several profiles at once.'],
+    ['Add a proxy (optional)', 'Attach a saved proxy or add a new one — new proxies are saved in Proxy Resources automatically. Use the ON/OFF switch in the list to enable or disable it.'],
+    ['Open profiles', 'Click Open on a profile, or tick several profiles and use Open Selected — they open one by one with a 10-second gap.'],
+    ['Organise your work', 'Use groups and tags to organise profiles, extensions to add your tools, and Team Management to invite your team.'],
+    ['Upgrade when you need more', 'Open Upgrade Plan to compare plans, choose a duration, and pay with crypto. Your plan activates after approval.'],
+  ];
+  c.innerHTML =
+    '<div class="section-head"><div><h3>How to Use Orbit Browser</h3><p>Watch the short video, then follow the steps below.</p></div></div>' +
+    '<div class="video-box">' +
+    (appInfo.videoPath
+      ? '<video controls preload="metadata" src="' + esc(appInfo.videoPath) + '"></video>'
+      : '<div class="video-empty">▶<br>The how-to video will appear here in the Orbit Browser app.</div>') +
+    '</div>' +
+    '<div class="card"><ol class="how-steps">' +
+    steps.map((s) => '<li><div><strong>' + esc(s[0]) + '</strong><span>' + esc(s[1]) + '</span></div></li>').join('') +
+    '</ol></div>';
+}
+
+/* ---------------- profile settings (account) ---------------- */
+function planCardHtml() {
+  const lim = limits(), unlim = isUnlimitedPlan();
+  const exp = data.planExpires ? new Date(data.planExpires).toLocaleDateString() : 'No expiry';
+  const row = (label, v) => '<div class="summary-line"><span>' + label + '</span><strong>' + fmtLimit(v) + '</strong></div>';
+  return '<div class="card" style="margin-bottom:16px"><h3 style="margin-bottom:6px">Current Plan: ' +
+    esc(unlim ? 'Unlimited' : plan().name) + '</h3>' +
+    '<p class="hint" style="margin-bottom:12px">Plan aur quota server se fresh aata hai. Expiry: ' + esc(exp) + '</p>' +
+    row('Profiles', lim.profiles) + row('New profiles / day', lim.newPerDay) +
+    row('Openings / day', lim.openingsPerDay) + row('Team members', lim.team) + '</div>';
+}
+function viewAccount(c) {
+  const u = data.user || {};
+  c.innerHTML =
+    '<div class="section-head"><div><h3>Profile Settings</h3><p>Your picture, name and password.</p></div></div>' +
+    planCardHtml() +
+    '<div class="grid grid-2">' +
+    '<div class="card"><h3 style="margin-bottom:16px">Your Profile</h3>' +
+    '<div class="pic-row"><span class="avatar avatar-big" id="accountPic">' +
+    (u.avatar ? '<img alt="" src="' + esc(u.avatar) + '">' : esc((u.name || u.email || 'O').charAt(0).toUpperCase())) + '</span>' +
+    '<div><label class="btn btn-soft" for="picInput" style="cursor:pointer">Change Picture</label>' +
+    '<input id="picInput" type="file" accept="image/*" hidden>' +
+    '<p class="hint" style="margin-top:8px">PNG or JPG. Shown in the top-right account menu.</p></div></div>' +
+    '<label class="field"><span>Full name</span><input id="accName" value="' + esc(u.name || '') + '"></label>' +
+    '<label class="field"><span>Email</span><input value="' + esc(u.email || '') + '" disabled></label>' +
+    '<button type="button" class="btn btn-primary" id="accSave">Save Changes</button></div>' +
+
+    '<div class="card"><h3 style="margin-bottom:16px">Change Password</h3>' +
+    '<label class="field"><span>Current password</span><input id="pwCurrent" type="password" autocomplete="current-password"></label>' +
+    '<label class="field"><span>New password</span><input id="pwNew" type="password" autocomplete="new-password" placeholder="At least 6 characters"></label>' +
+    '<label class="field"><span>Confirm new password</span><input id="pwConfirm" type="password" autocomplete="new-password"></label>' +
+    '<p class="form-error" id="pwError" hidden></p>' +
+    '<button type="button" class="btn btn-primary" id="pwSave">Change Password</button></div>' +
+    '</div>';
+
+  $('#picInput', c).addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      data.user.avatar = reader.result;
+      await persistAll(); renderAccount(); renderSection();
+      toast('Picture updated', 'Your profile picture has been changed.', 'success');
+    };
+    reader.readAsDataURL(file);
+  });
+  $('#accSave', c).addEventListener('click', async () => {
+    const name = $('#accName', c).value.trim();
+    if (!name) { toast('Name required', 'Please enter your name.', 'error'); return; }
+    data.user.name = name;
+    await persistAll(); renderAccount(); renderSection();
+    toast('Profile saved', 'Your name has been updated.', 'success');
+  });
+  $('#pwSave', c).addEventListener('click', async () => {
+    const cur = $('#pwCurrent', c).value, nw = $('#pwNew', c).value, cf = $('#pwConfirm', c).value;
+    const err = $('#pwError', c);
+    const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+    if (!cur) return fail('Please enter your current password.');
+    if (!nw || nw.length < 6) return fail('New password must be at least 6 characters.');
+    if (nw !== cf) return fail('New password and confirmation do not match.');
+    err.hidden = true;
+    const btn = $('#pwSave', c); btn.disabled = true; btn.textContent = 'Changing…';
+    try {
+      if (api && api.account && api.account.changePassword) {
+        const res = await api.account.changePassword(cur, nw);
+        if (res && res.ok === false) throw new Error(res.error || res.message || 'Could not change the password.');
+      }
+      $('#pwCurrent', c).value = ''; $('#pwNew', c).value = ''; $('#pwConfirm', c).value = '';
+      toast('Password changed', 'Your new password is active from your next login.', 'success');
+    } catch (ex) {
+      fail((ex && ex.message) || 'Could not change the password. Please check your current password.');
+    } finally {
+      btn.disabled = false; btn.textContent = 'Change Password';
+    }
+  });
+}
+
+/* ---------------- upgrade plan ---------------- */
+function durationInfo() { return DURATIONS.find((d) => d.months === upgradeState.months) || DURATIONS[0]; }
+function priceFor(monthly) {
+  const d = durationInfo();
+  const full = monthly * d.months;
+  const total = full * (1 - d.discount / 100);
+  return { monthly, full, total, saved: full - total, discount: d.discount, months: d.months };
+}
+function customMonthly() {
+  const cu = upgradeState.custom;
+  return Math.max(7, cu.profiles * 0.06 + cu.openings * 0.005 + cu.team * 2);
+}
+function viewUpgrade(c) {
+  const d = durationInfo();
+  const chosenPlan = DISPLAY_PLANS.find((p) => p.id === upgradeState.planId) || DISPLAY_PLANS[1];
+  const chosen = { name: chosenPlan.name + ' Plan', price: chosenPlan.id === 'enterprise' ? { monthly:100, full:100, total:100, saved:0, discount:0, months:1 } : priceFor(chosenPlan.price) };
+  const addr = PAY_ADDRESSES[upgradeState.network];
+  const networkName = upgradeState.network === 'trc20' ? 'USDT — TRC20 (Tron network)' : 'USDT — BEP20 (BNB Smart Chain)';
+
+  c.innerHTML =
+    '<div class="section-head"><div><h3>Upgrade Plan</h3><p>You are on the <strong>' + esc(isUnlimitedPlan() ? 'Unlimited' : plan().name) +
+    '</strong> plan. Choose a plan and duration — every price below updates live.</p></div></div>' +
+
+    '<div class="duration-row" role="group" aria-label="Duration">' +
+    DURATIONS.map((x) => '<button type="button" class="duration-btn' + (x.months === d.months ? ' active' : '') +
+      '" data-duration="' + x.months + '">' + x.months + ' Month' + (x.months > 1 ? 's' : '') +
+      '<small>' + (x.discount ? 'Save ' + x.discount + '%' : 'Standard price') + '</small></button>').join('') +
+    '</div>' +
+
+    '<div class="grid grid-4" style="margin-bottom:16px">' +
+    DISPLAY_PLANS.map((p) => {
+      const pr = p.id === 'enterprise' ? { monthly:100, full:100, total:100, saved:0, discount:0, months:1 } : priceFor(p.price);
+      const current = data.plan === p.id;
+      return '<div class="card plan-card' + (current ? ' current' : '') + (upgradeState.planId === p.id ? ' selected' : '') + '">' +
+        (current ? '<span class="chip plan-tag">Current</span>' : '') +
+        '<div class="plan-name">' + esc(p.name) + '</div>' +
+        '<div class="plan-price">' + money(pr.total) + '<small> / ' + pr.months + ' month' + (pr.months > 1 ? 's' : '') + '</small></div>' +
+        '<div class="plan-was">' + (pr.saved > 0
+          ? '<s>' + money(pr.full) + '</s><span class="plan-save">Save ' + money(pr.saved) + ' (' + pr.discount + '%)</span>'
+          : (p.price ? money(p.price) + ' per month' : 'Free forever')) + '</div>' +
+        '<ul class="plan-feats">' +
+        '<li><b>' + (p.profiles < 0 ? 'Unlimited' : p.profiles) + '</b> profiles</li>' +
+        '<li><b>' + (p.newPerDay < 0 ? 'Unlimited' : p.newPerDay) + '</b> new profiles / day</li>' +
+        '<li><b>' + (p.openingsPerDay < 0 ? 'Unlimited' : p.openingsPerDay.toLocaleString()) + '</b> openings / day</li>' +
+        '<li><b>' + (p.team < 0 ? 'Unlimited' : p.team) + '</b> team member' + (p.team === 1 ? '' : 's') + '</li>' + (p.id === 'enterprise' ? '<li>Expiry: <b>1 month</b></li>' : '') + '</ul>' +
+        (current
+          ? '<button type="button" class="btn" disabled>Current Plan</button>'
+          : '<button type="button" class="btn ' + (upgradeState.planId === p.id ? 'btn-primary' : 'btn-soft') +
+            '" data-choose-plan="' + p.id + '">' + (upgradeState.planId === p.id ? '✓ Selected' : 'Choose ' + esc(p.name)) + '</button>') +
+        '</div>';
+    }).join('') +
+    '</div>' +
+
+    '<div class="grid grid-2">' +
     '<div class="card"><h3 style="margin-bottom:6px">Payment</h3>' +
     '<p class="hint">Pay with USDT on one network below, then submit your proof. Your plan activates after approval.</p>' +
     '<div class="radio-cards" style="margin-top:14px">' +
@@ -1658,7 +1919,7 @@ function viewSettings(c) {
     '</strong> to this address. Sending on the wrong network will lose your payment — it cannot be recovered.</div>' +
     '<div class="summary-line"><span>Selected plan</span><strong>' + esc(chosen.name) + '</strong></div>' +
     '<div class="summary-line"><span>Duration</span><strong>' + chosen.price.months + ' month' + (chosen.price.months > 1 ? 's' : '') +
-    (chosen.price.discount ? ' (−' + chosen.price.discount + '%)' : '') + '</strong></div>' +
+    (d.discount ? ' (−' + d.discount + '%)' : '') + '</strong></div>' +
     '<div class="summary-line"><span>Total to pay</span><span class="summary-total" id="payTotal">' + money(chosen.price.total) + ' USDT</span></div>' +
     '</div></div>' +
 
@@ -1806,6 +2067,14 @@ function bindEvents() {
       renderUpdateButton();
       notify('Update available', 'A new Orbit Browser version is ready. Click Update this app to install it.');
       if (section === 'settings') renderSection();
+    });
+    api.on('update:progress', (payload) => {
+      const pct = payload && typeof payload.percent === 'number' ? payload.percent : null;
+      if (pct === null) return;
+      const b = $('#sideUpdateBtn');
+      if (b && b.disabled) { const l = $('#sideUpdateLabel'); if (l) l.textContent = 'Downloading ' + pct + '%'; }
+      const inst = $('#installUpdateBtn');
+      if (inst && inst.disabled) inst.textContent = 'Downloading ' + pct + '%';
     });
     api.on('profile:closed', (payload) => {
       const id = payload && (payload.id || payload.profileId);

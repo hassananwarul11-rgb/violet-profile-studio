@@ -923,7 +923,7 @@ async function installUpdate(payload) {
       installer = await downloadUpdate(info, (pct) => {
         if (pct !== lastPct && pct % 10 === 0) {
           lastPct = pct;
-          send('toast', { title: 'Downloading update', body: `${pct}% downloaded`, icon: 'download' });
+          send('update:progress', { percent: pct });
         }
       });
     } catch (e) { lastError = e; }
