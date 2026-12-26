@@ -15,7 +15,7 @@ const {
   loadData, saveData, todayUsage, bumpUsage, usageResetHoursLeft,
   isServerUser, planLimits, isOwnerAccount, serverRequest,
   deriveSyncKey, encryptSession, decryptSession, readSessionEnc,
-  harvestProfileSession, restoreProfileSession, sessionNeedsRestore,
+  harvestProfileSession, restoreProfileSession, sessionNeedsRestore, recoverProfileSession,
   publicProfileData, sessionEncPath, clearProfileCache, clearCache,
   engineInstalled, downloadEngine, buildLaunch, LocalProxyForwarder,
   checkProxyConnection, checkForUpdate, downloadUpdate, sha256Hex, nowStr, fmtBytes,
@@ -320,7 +320,28 @@ async function syncDown() {
     const up = await syncUp(toPush);
     pushed = up.ok ? (parseInt(up.saved, 10) || 0) : 0;
   }
-  return { ok: true, downloaded, pushed };
+  // Session recovery: password badal gaya ho (admin side se set) to server
+  // blob purani key se hota hai. Jis profile ka local session is PC par hai,
+  // usay nayi key se re-encrypt karke wapas sync kar do taake dusri device
+  // par cookies khul jayen. Running profile chhodo (Cookies locked hoti
+  // hain), local folder kabhi wipe nahi hota.
+  let recovered = 0;
+  if (syncKey) {
+    const recoveredProfiles = [];
+    for (const p of data.profiles) {
+      if (!ownProfile(p) || recycleIds.has(p.id) || running.has(p.id)) continue;
+      try {
+        const r = recoverProfileSession(p, syncKey);
+        if (r.status === 'recovered') recoveredProfiles.push(p);
+      } catch (_) {}
+    }
+    if (recoveredProfiles.length) {
+      saveData(data);
+      const up = await syncUp(recoveredProfiles);
+      recovered = up.ok ? recoveredProfiles.length : 0;
+    }
+  }
+  return { ok: true, downloaded, pushed, recovered };
 }
 async function syncDelete(profile) {
   if (!isServerUser(data) || !ownProfile(profile)) return { ok: true, saved: 0 };

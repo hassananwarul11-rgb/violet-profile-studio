@@ -294,6 +294,17 @@ function collectSessionPayload(profile) {
   if (pd.password) fields.proxy_password = pd.password;
   return { files, fields, cookies_plain: [] };
 }
+function syncKeyId(key) {
+  if (!key) return '';
+  return crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
+}
+function writeSessionMarker(profileId, savedAt, key) {
+  try {
+    fs.mkdirSync(path.dirname(sessionMarkerPath(profileId)), { recursive: true });
+    fs.writeFileSync(sessionMarkerPath(profileId),
+      JSON.stringify({ saved_at: parseInt(savedAt, 10) || 0, key_id: syncKeyId(key) }), 'utf8');
+  } catch (_) {}
+}
 function harvestProfileSession(profile, key) {
   if (!key) return null;
   const payload = collectSessionPayload(profile);
@@ -302,9 +313,46 @@ function harvestProfileSession(profile, key) {
   const enc = encryptSession(key, profile.id, payload);
   fs.mkdirSync(path.dirname(sessionEncPath(profile.id)), { recursive: true });
   fs.writeFileSync(sessionEncPath(profile.id), JSON.stringify({ v: 1, saved_at: savedAt, enc }), 'utf8');
-  fs.writeFileSync(sessionMarkerPath(profile.id), JSON.stringify({ saved_at: savedAt }), 'utf8');
+  writeSessionMarker(profile.id, savedAt, key);
   profile.session_saved_at = savedAt;
   return savedAt;
+}
+function hasLocalSessionFiles(profile) {
+  const root = path.join(PROFILES_DIR, String(profile.id), 'Default');
+  const candidates = SESSION_FILES.map((rel) => path.join(root, rel));
+  for (const d of SESSION_DIRS) candidates.push(...walkFiles(path.join(root, d)));
+  for (const f of candidates) {
+    if (path.basename(f) === 'LOCK') continue;
+    try { if (fs.statSync(f).isFile() && fs.statSync(f).size > 0) return true; } catch (_) {}
+  }
+  return false;
+}
+/* Password admin side se badal jaye to server blob purani key se encrypted
+ * rehta hai aur nayi key se decrypt nahi hota. Agar isi PC par profile ka
+ * local session folder/Cookies maujood hai to local session ko nayi key se
+ * re-encrypt kar do (harvest), taake syncUp ke baad dusri device par bhi
+ * cookies khul jayen. Local folder kabhi wipe/overwrite nahi hota: decrypt
+ * fail par sirf enc blob badalta hai, wo bhi sirf jab local session hai.
+ * Return: {status:'ok'|'recovered'|'unrecoverable'|'none', saved_at?} */
+function recoverProfileSession(profile, key) {
+  if (!key || !profile || !profile.id) return { status: 'none' };
+  const blob = readSessionEnc(profile.id);
+  if (!blob || !blob.enc) return { status: 'none' };
+  let marker = null;
+  try { marker = JSON.parse(fs.readFileSync(sessionMarkerPath(profile.id), 'utf8')); } catch (_) {}
+  if (marker && marker.key_id && marker.key_id === syncKeyId(key) &&
+      (parseInt(marker.saved_at, 10) || 0) >= (parseInt(blob.saved_at, 10) || 0)) {
+    return { status: 'ok' };
+  }
+  try {
+    decryptSession(key, profile.id, blob.enc);
+    writeSessionMarker(profile.id, blob.saved_at, key);
+    return { status: 'ok' };
+  } catch (_) { /* purani key ka blob: neeche local session se recovery */ }
+  if (!hasLocalSessionFiles(profile)) return { status: 'unrecoverable' };
+  const savedAt = harvestProfileSession(profile, key);
+  if (!savedAt) return { status: 'unrecoverable' };
+  return { status: 'recovered', saved_at: savedAt };
 }
 function restoreProfileSession(profile, key) {
   if (!key) return false;
@@ -329,10 +377,7 @@ function restoreProfileSession(profile, key) {
   if (fields.proxy_password && profile.proxy_detail && typeof profile.proxy_detail === 'object') {
     profile.proxy_detail.password = fields.proxy_password;
   }
-  try {
-    fs.mkdirSync(path.dirname(sessionMarkerPath(profile.id)), { recursive: true });
-    fs.writeFileSync(sessionMarkerPath(profile.id), JSON.stringify({ saved_at: parseInt(blob.saved_at, 10) || 0 }), 'utf8');
-  } catch (_) {}
+  writeSessionMarker(profile.id, blob.saved_at, key);
   return true;
 }
 function sessionNeedsRestore(profile) {
@@ -1287,6 +1332,7 @@ module.exports = {
   serverRequest,
   SENSITIVE_FIELDS, deriveSyncKey, encryptSession, decryptSession,
   readSessionEnc, harvestProfileSession, restoreProfileSession, sessionNeedsRestore,
+  recoverProfileSession, hasLocalSessionFiles, syncKeyId,
   publicProfileData, sessionEncPath, sessionMarkerPath,
   clearProfileCache, clearCache, dirSize,
   engineInstalled, downloadEngine, downloadFile,
