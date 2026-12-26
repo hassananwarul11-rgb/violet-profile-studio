@@ -623,6 +623,22 @@ function aliasCores(preset, seed) {
   const x = bucket(seed, 0x85ebca6b);
   return x < 60 ? 8 : (x < 85 ? 6 : 4);
 }
+// Host se zyada cores/memory fingerprint flag engine ko foran band kar deta
+// hai (PC 3: 4 cores/8 GB par hardware-concurrency=8 aur device-memory=8
+// dono par engine exit confirm). Is liye dono hamesha host ke andar cap karo.
+function capCores(requested, hostCores) {
+  const host = Math.max(1, parseInt(hostCores, 10) || 1);
+  const want = Math.max(1, parseInt(requested, 10) || 1);
+  return Math.min(want, host);
+}
+function capDeviceMemory(requested, hostGB) {
+  const want = requested >= 8 ? 8 : (requested >= 4 ? 4 : 2);
+  const host = Number(hostGB) || 0;
+  // Host RAM ke barabar value bhi crash karti hai (8 GB host par 8), is liye
+  // host se sakhti se chhoti sab se bari allowed value; 16 GB+ par 8 theek.
+  const cap = host > 8 ? 8 : (host > 4 ? 4 : 2);
+  return Math.min(want, cap);
+}
 function aliasAnchor(vendorText, seed) {
   const v = String(vendorText || '').toLowerCase();
   if (/nvidia|geforce|rtx|gtx/.test(v)) return ALIAS_ANCHORS.nvidia;
@@ -1239,7 +1255,7 @@ async function buildLaunch(profile, data, forwarderPort) {
   };
   if (isMobile) parseRes(fp.resolution);
   if (fp.mode === 'custom') parseRes(fp.resolution);
-  const cores = aliasCores(fp.cpu || fp.cores || 8, seed);
+  const cores = capCores(aliasCores(fp.cpu || fp.cores || 8, seed), os.cpus().length);
   const anchor = aliasAnchor(String(fp.gpu || fp.gpu_vendor || ''), seed);
   const profileDir = path.join(PROFILES_DIR, String(profile.id));
   fs.mkdirSync(profileDir, { recursive: true });
@@ -1274,7 +1290,7 @@ async function buildLaunch(profile, data, forwarderPort) {
     `--fingerprint-hardware-concurrency=${cores}`,
     '--fingerprint-noise', `--fingerprint-anchor=${anchor}`];
   const mem = parseInt(fp.memory, 10) || 8;
-  flags.push(`--fingerprint-device-memory=${mem >= 8 ? 8 : (mem >= 4 ? 4 : 2)}`);
+  flags.push(`--fingerprint-device-memory=${capDeviceMemory(mem, os.totalmem() / (1024 ** 3))}`);
   if (exitGeo && exitGeo.lat !== undefined && exitGeo.lat !== null && exitGeo.lon !== undefined && exitGeo.lon !== null) {
     flags.push(`--fingerprint-geolocation=${exitGeo.lat},${exitGeo.lon},100`);
   }
@@ -1336,7 +1352,7 @@ module.exports = {
   publicProfileData, sessionEncPath, sessionMarkerPath,
   clearProfileCache, clearCache, dirSize,
   engineInstalled, downloadEngine, downloadFile,
-  profileSeed, aliasResolution, aliasCores, aliasAnchor,
+  profileSeed, aliasResolution, aliasCores, capCores, capDeviceMemory, aliasAnchor,
   resolveGeo, directGeo, stickyProxyDetail, prepareProxyGeo, applyProfilePrefs,
   LocalProxyForwarder, checkProxyConnection, proxyAuthExtensionDir,
   buildLaunch, versionNewer, checkForUpdate, downloadUpdate,
