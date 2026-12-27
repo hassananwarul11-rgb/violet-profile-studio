@@ -157,5 +157,45 @@ ok('CDP Network.getAllCookies fallback', main.includes('Network.getAllCookies'))
 ok('har 15 second cookie cache', main.includes('setInterval(tick, 15000)'));
 ok('band honay par cached plain harvest', main.includes('cached ? cached.plain : undefined'));
 
+// 15) Regression 2.2.18: login-page cookies asal login session na mitayein
+const p7 = makeProfile('p7');
+core.harvestProfileSession(p7, syncKey, plain); // c_user wali session
+const blob7 = core.readSessionEnc(p7.id);
+core.harvestProfileSession(p7, syncKey,
+  [{ name: 'datr', value: 'x', domain: '.facebook.com', path: '/' }]);
+ok('login-less harvest se c_user blob mehfooz',
+  core.readSessionEnc(p7.id).saved_at === blob7.saved_at &&
+  core.plainCookiesFromBlob(p7, syncKey).some((c) => c.name === 'c_user'));
+ok('shouldPreserveLoginSession guard',
+  core.shouldPreserveLoginSession(plain, [{ name: 'datr', value: 'x' }], 0, 100) === true &&
+  core.shouldPreserveLoginSession(plain, plain, 0, 100) === false &&
+  core.shouldPreserveLoginSession(plain, [], 200, 100) === false);
+
+// 16) __Host- cookie CDP param: domain nahi, url+secure; expired drop
+const cdp = core.toCdpCookieParams([
+  { name: '__Host-sess', value: 'v', domain: '.example.com', path: '/x' },
+  { name: '__Secure-sess', value: 'v', domain: '.example.com', path: '/' },
+  { name: 'old', value: 'v', domain: '.example.com', path: '/', expires: 1000 },
+]);
+ok('__Host- url param, domain nahi',
+  cdp[0].url === 'https://example.com/' && !('domain' in cdp[0]) && cdp[0].secure === true && cdp[0].path === '/');
+ok('__Secure- secure lazmi', cdp[1].secure === true);
+ok('expired cookie drop', cdp.length === 2);
+
+// 17) Local plain v3, server purana format naya timestamp: upload plan
+//     (sync 49/50 par phansna band)
+const p8 = makeProfile('p8');
+const blob8 = (() => { core.harvestProfileSession(p8, syncKey, plain); return core.readSessionEnc(p8.id); })();
+plan = core.planMissingSessionUploads([p8],
+  { p8: { saved_at: blob8.saved_at + 100000, has_plain: true, v: 2 } }, new Set(), syncKey, () => plain);
+ok('purana-format server par plain upload plan',
+  plan.length === 1 && plan[0].action === 'upload', JSON.stringify(plan.map((x) => x.action)));
+
+// 18) Wiring: har open inject, blank-first, pehla chunk aik-aik fallback
+ok('har open plain inject (marker bharosa nahi)', main.includes('Har open par inject karo'));
+ok('blank-first phir navigate', main.includes("plainToImport.length ? 'about:blank'") && main.includes('navigateViaPipe(profile, child, launch.startUrl)'));
+ok('chunk fail par aik-aik setCookies', main.includes('for (const c of chunk) await conn.send'));
+ok('syncUp purana format downgrade nahi', main.includes('serverPlainV3 && !localPlainV3'));
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

@@ -289,12 +289,45 @@ function normalizePlainCookies(list) {
       secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly),
     };
     const exp = Number(c.expires);
+    // Expired cookie setCookies batch ko reject/delete kar sakti hai.
+    if (exp > 0 && exp <= Math.floor(Date.now() / 1000)) continue;
     if (exp > 0) item.expires = exp;
     if (c.sameSite && ['Strict', 'Lax', 'None'].includes(c.sameSite) &&
         !(c.sameSite === 'None' && !item.secure)) item.sameSite = c.sameSite;
     out.push(item);
   }
   return out;
+}
+/* CDP CookieParam banao: __Host- cookie domain ke saath reject hoti hai
+ * (url + path=/ + secure lazmi), __Secure- secure lazmi. Aik aisi cookie
+ * poora setCookies batch gira deti thi aur login inject hi nahi hota tha. */
+function toCdpCookieParams(list) {
+  return normalizePlainCookies(list).map((c) => {
+    const host = String(c.domain).replace(/^\./, '');
+    if (c.name.startsWith('__Host-')) {
+      const out = { name: c.name, value: c.value, url: 'https://' + host + '/',
+        path: '/', secure: true, httpOnly: c.httpOnly };
+      if (c.expires) out.expires = c.expires;
+      if (c.sameSite) out.sameSite = c.sameSite;
+      return out;
+    }
+    const out = { ...c };
+    if (c.name.startsWith('__Secure-')) out.secure = true;
+    return out;
+  });
+}
+function plainHasLoginCookie(list) {
+  return (list || []).some((c) => c && c.name === 'c_user' && String(c.value || ''));
+}
+/* Login wali session ko login-page wali cookies se overwrite mat karo:
+ * PC3 par profile khula, login page aaya, band honay par cached datr-type
+ * cookies ne server ki asal c_user session mita di thi. Sirf jaan boojh
+ * kar logout (logged_out_at naya) is guard ko bypass karta hai. */
+function shouldPreserveLoginSession(existingPlain, newPlain, loggedOutAt, existingSavedAt) {
+  if (!plainHasLoginCookie(existingPlain)) return false;
+  if (plainHasLoginCookie(newPlain)) return false;
+  if ((parseInt(loggedOutAt, 10) || 0) > (parseInt(existingSavedAt, 10) || 0)) return false;
+  return true;
 }
 function encryptCookieValueV10(value, key, domain) {
   const nonce = crypto.randomBytes(12);
@@ -493,6 +526,13 @@ function harvestProfileSession(profile, key, plainCookies) {
   if (existing && existing.has_plain && !(plain && plain.length)) {
     return parseInt(existing.saved_at, 10) || null;
   }
+  if (existing && existing.has_plain && (parseInt(existing.v, 10) || 0) >= 3) {
+    const existingPlain = plainCookiesFromBlob(profile, key);
+    if (shouldPreserveLoginSession(existingPlain, plain,
+        profile.logged_out_at, existing.saved_at)) {
+      return parseInt(existing.saved_at, 10) || null;
+    }
+  }
   const payload = collectSessionPayload(profile, plain);
   if (!Object.keys(payload.files).length && !Object.values(payload.fields).some(Boolean)) return null;
   const savedAt = Date.now();
@@ -594,13 +634,26 @@ function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key,
       // Doosray PC ki khaali/kam cookies asal session ko overwrite na karein:
       // local export blob wali plain tadaad ke qareeb ho tab hi upgrade.
       const blobPlainCount = plainCookiesFromBlob(profile, key).length;
-      if (blobPlainCount > 0 && plain.length < Math.ceil(blobPlainCount * 0.8)) return false;
+      // Login cookie maujood hai to count kam honay par bhi upgrade karo,
+      // warna aik profile puranay format par hamesha phansi rehti hai.
+      if (blobPlainCount > 0 && plain.length < Math.ceil(blobPlainCount * 0.8) &&
+          !(plainHasLoginCookie(plain) && plain.length >= 3)) return false;
       plan.push({ profile, action: 'harvest', plainCookies: plain });
       return true;
     };
     if (serverHasPlain && !blobHasPlain) {
       const marker = readSessionMarker(profile.id);
       if (!marker || (parseInt(marker.plain_applied_at, 10) || 0) < serverSavedAt) continue;
+    }
+    // Local blob plain v3 hai lekin server purana format: timestamp
+    // server ka naya ho tab bhi upload karo, warna sync 49/50 par phans
+    // jata hai. Login cookie na ho aur server naya ho to protect karo.
+    if (blobHasPlain && !serverHasPlain) {
+      const localPlain = plainCookiesFromBlob(profile, key);
+      if (plainHasLoginCookie(localPlain) || serverSavedAt <= blobSavedAt) {
+        plan.push({ profile, action: 'upload' });
+        continue;
+      }
     }
     // Server ke paas local se naya ya barabar session hai: kuch nahi karna.
     // (Restore par file mtime blob wali rakhi jati hai, is liye wohi
@@ -1719,7 +1772,8 @@ module.exports = {
   recoverProfileSession, hasLocalSessionFiles, syncKeyId,
   localSessionMtime, readSessionMarker, planMissingSessionUploads,
   publicProfileData, sessionEncPath, sessionMarkerPath, computeSyncStatus,
-  normalizePlainCookies, encryptCookieValueV10, decryptCookieValueV10,
+  normalizePlainCookies, toCdpCookieParams, plainHasLoginCookie, shouldPreserveLoginSession,
+  encryptCookieValueV10, decryptCookieValueV10,
   exportPlainCookies, plainCookiesFromBlob, markPlainApplied, plainNeedsApply,
   clearProfileCache, clearCache, dirSize,
   engineInstalled, downloadEngine, downloadFile,

@@ -17,7 +17,7 @@ const {
   deriveSyncKey, encryptSession, decryptSession, readSessionEnc,
   harvestProfileSession, restoreProfileSession, sessionNeedsRestore, recoverProfileSession,
   planMissingSessionUploads, computeSyncStatus, plainCookiesFromBlob,
-  markPlainApplied, plainNeedsApply, normalizePlainCookies,
+  markPlainApplied, plainNeedsApply, normalizePlainCookies, toCdpCookieParams, plainHasLoginCookie,
   publicProfileData, sessionEncPath, clearProfileCache, clearCache,
   engineInstalled, downloadEngine, buildLaunch, LocalProxyForwarder,
   checkProxyConnection, checkForUpdate, downloadUpdate, sha256Hex, nowStr, fmtBytes,
@@ -190,7 +190,13 @@ async function syncUp(profiles, forceEmptyIds) {
     const ms = (v) => parseInt(v, 10) || 0;
     const cleared = force.has(p.id) ||
       (ms(p.logged_out_at) > 0 && ms(p.logged_out_at) >= ms(p.session_saved_at));
-    if (blob && blob.enc && !cleared) {
+    const serverMeta = lastServerSessionSavedAt[p.id];
+    const serverPlainV3 = Boolean(serverMeta && typeof serverMeta === 'object' &&
+      serverMeta.has_plain && (parseInt(serverMeta.v, 10) || 0) >= 3);
+    const localPlainV3 = Boolean(blob && blob.has_plain && (parseInt(blob.v, 10) || 0) >= 3);
+    if (blob && blob.enc && !cleared && serverPlainV3 && !localPlainV3) {
+      settingsOnly.push(p); // purana format server ki plain session na giraye
+    } else if (blob && blob.enc && !cleared) {
       batch.push({ id: p.id, name: p.name, data: publicProfileData(p),
         cookies: { v: parseInt(blob.v, 10) || 2, saved_at: ms(blob.saved_at), has_plain: Boolean(blob.has_plain), enc: blob.enc } });
     } else if (cleared || !p.server_user_id) {
@@ -764,35 +770,58 @@ function ensurePipe(profileId, child) {
 /* Plain cookies engine ko do, engine apne DPAPI hisaab se encrypt karke
  * laga dega. Values kabhi log nahi hoti. */
 async function importPlainCookiesViaPipe(profile, child, plainCookies) {
-  const cookies = normalizePlainCookies(plainCookies || []);
+  const cookies = toCdpCookieParams(plainCookies || []);
   if (!cookies.length) return false;
   const conn = ensurePipe(profile.id, child);
   if (!conn) return false;
-  // Engine tayyar honay ka wait: pehli kamyab reply tak retry.
+  // Engine tayyar honay ka wait (probe), phir chunk batch; batch fail ho
+  // to har chunk aik aik karke, pehla chunk bhi — aik kharab cookie
+  // poora login inject na rokay (2.2.17 mein pehla batch hi ruk jata tha).
   let ready = false;
-  for (let attempt = 0; attempt < 25 && !ready; attempt++) {
-    let reply = await conn.send('Storage.setCookies', { cookies: cookies.slice(0, 50) });
-    if (!reply || reply.error) reply = await conn.send('Network.setCookies', { cookies: cookies.slice(0, 50) });
-    if (reply && !reply.error) ready = true;
+  for (let attempt = 0; attempt < 30 && !ready; attempt++) {
+    const probe = await conn.send('Storage.getCookies', {});
+    if (probe && !probe.error) ready = true;
     else await new Promise((r) => setTimeout(r, 400));
   }
   if (!ready) return false;
-  // Baqi chunks; ek kharab cookie poora batch na rokay, is liye chunk
-  // fail ho to aik aik karke lagao.
-  for (let i = 50; i < cookies.length; i += 50) {
+  for (let i = 0; i < cookies.length; i += 50) {
     const chunk = cookies.slice(i, i + 50);
-    const reply = await conn.send('Storage.setCookies', { cookies: chunk });
+    let reply = await conn.send('Storage.setCookies', { cookies: chunk });
+    if (!reply || reply.error) reply = await conn.send('Network.setCookies', { cookies: chunk });
     if (!reply || reply.error) {
       for (const c of chunk) await conn.send('Storage.setCookies', { cookies: [c] });
     }
   }
   // Verify: engine se wapas parho, login cookie lagi ho tab hi applied.
   const got = await exportPlainCookiesViaPipe(profile, child);
-  const have = new Set(got.map((c) => c.domain + '|' + c.name));
-  const wanted = cookies.filter((c) => have.has(c.domain + '|' + c.name)).length;
-  const loginWanted = cookies.filter((c) => c.name === 'c_user');
-  if (loginWanted.length && !loginWanted.some((c) => have.has(c.domain + '|' + c.name))) return false;
-  return wanted >= Math.ceil(cookies.length * 0.8);
+  const normDomain = (d) => String(d || '').replace(/^\./, '');
+  const have = new Set(got.map((c) => normDomain(c.domain) + '|' + c.name));
+  const wantedCookies = normalizePlainCookies(plainCookies || []);
+  const wanted = wantedCookies.filter((c) => have.has(normDomain(c.domain) + '|' + c.name)).length;
+  const loginWanted = wantedCookies.filter((c) => c.name === 'c_user');
+  if (loginWanted.length && !loginWanted.some((c) => have.has(normDomain(c.domain) + '|' + c.name))) return false;
+  return wanted >= Math.ceil(wantedCookies.length * 0.8);
+}
+async function navigateViaPipe(profile, child, url) {
+  if (!url || url === 'about:blank') return true;
+  const conn = ensurePipe(profile.id, child);
+  if (!conn) return false;
+  try {
+    const targets = await conn.send('Target.getTargets', {});
+    const list = (targets && targets.result && targets.result.targetInfos) || [];
+    const page = list.find((t) => t.type === 'page');
+    if (page) {
+      const attached = await conn.send('Target.attachToTarget',
+        { targetId: page.targetId, flatten: true });
+      const sessionId = attached && attached.result && attached.result.sessionId;
+      if (sessionId) {
+        const nav = await conn.send('Page.navigate', { url }, sessionId);
+        if (nav && !nav.error) return true;
+      }
+    }
+    const created = await conn.send('Target.createTarget', { url });
+    return Boolean(created && !created.error);
+  } catch (_) { return false; }
 }
 async function exportPlainCookiesViaPipe(profile, child) {
   const conn = ensurePipe(profile.id, child);
@@ -815,7 +844,10 @@ function startCookieCache(profile, child) {
     if (!running.has(profile.id)) return;
     try {
       const plain = await exportPlainCookiesViaPipe(profile, child);
-      if (plain.length) cookieCache.set(profile.id, { plain, at: Date.now() });
+      const prev = cookieCache.get(profile.id);
+      if (plain.length && !(prev && plainHasLoginCookie(prev.plain) && !plainHasLoginCookie(plain))) {
+        cookieCache.set(profile.id, { plain, at: Date.now() });
+      }
     } catch (_) {}
   };
   const timer = setInterval(tick, 15000);
@@ -909,10 +941,16 @@ async function openProfile(idOrProfile, opts) {
       plainToImport = restored.plainCookies;
       plainSavedAt = restored.saved_at || 0;
     }
-  } else if (plainNeedsApply(profile)) {
-    plainToImport = plainCookiesFromBlob(profile, syncKey);
+  }
+  if (!plainToImport.length) {
+    // Marker par bharosa nahi: cookies DB mein persist na hui hon to
+    // marker ke bawajood login nahi aata tha. Har open par inject karo,
+    // ye idempotent hai aur asal login yahi deta hai.
     const blob = readSessionEnc(profile.id);
-    plainSavedAt = blob ? (parseInt(blob.saved_at, 10) || 0) : 0;
+    if (blob && blob.has_plain && (parseInt(blob.v, 10) || 0) >= 3) {
+      plainToImport = plainCookiesFromBlob(profile, syncKey);
+      plainSavedAt = parseInt(blob.saved_at, 10) || 0;
+    }
   }
   let launch;
   try {
@@ -943,7 +981,10 @@ async function openProfile(idOrProfile, opts) {
   flags.push('--remote-debugging-pipe');
   let child;
   try {
-    child = spawn(ENGINE_EXE, flags.concat([launch.startUrl]), {
+    // Cookies pehle, page baad mein: start page login se pehle load ho
+    // jaye to login page hi dikhta tha. Blank kholo, inject, navigate.
+    const spawnUrl = plainToImport.length ? 'about:blank' : launch.startUrl;
+    child = spawn(ENGINE_EXE, flags.concat([spawnUrl]), {
       stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
       env: Object.assign({}, process.env, {
         GOOGLE_API_KEY: 'no', GOOGLE_DEFAULT_CLIENT_ID: 'no', GOOGLE_DEFAULT_CLIENT_SECRET: 'no',
@@ -965,6 +1006,7 @@ async function openProfile(idOrProfile, opts) {
       ]);
       if (done) markPlainApplied(profile.id, plainSavedAt, syncKey);
     } catch (_) {}
+    await navigateViaPipe(profile, child, launch.startUrl).catch(() => false);
   }
   startCookieCache(profile, child);
   applyDeveloperModeViaPipe(profile.id, child, launch.developerMode === true)
