@@ -96,5 +96,26 @@ ok('syncUp has_plain bhejta hai', main.includes('has_plain: Boolean(blob.has_pla
 ok('open par plain import', main.includes('importPlainCookiesViaPipe(profile, child, plainToImport)'));
 ok('close par plain export', main.includes('exportPlainCookiesViaPipe(profile'));
 
+// 8) Regression 2.2.15: PowerShell $null vfs khaali string banta tha,
+//    sqlite "no such vfs:" par hamesha fail, has_plain kabhi bana hi nahi.
+const coreSrc = fs.readFileSync(new URL('../src/main/core.js', import.meta.url), 'utf8');
+ok('sqlite vfs IntPtr hai, $null nahi', coreSrc.includes('int flags, IntPtr vfs') && coreSrc.includes('[IntPtr]::Zero) -ne 0') && !coreSrc.includes(', 1, $null)'));
+ok('locked Cookies copy se parhti hai', coreSrc.includes("orbit-cookies-") && coreSrc.includes("'-wal','-shm'"));
+
+// 9) Tayyar file-only blob sirf upload nahi, plain upgrade harvest banta hai
+const p4 = makeProfile('p4');
+core.harvestProfileSession(p4, syncKey, []); // file-only blob
+plan = core.planMissingSessionUploads([p4],
+  { p4: { saved_at: 1, has_plain: false } }, new Set(), syncKey,
+  () => [{ name: 'c_user', value: 'x', domain: '.facebook.com', path: '/' }]);
+ok('file-only tayyar blob upgrade harvest', plan.length === 1 && plan[0].action === 'harvest' && plan[0].plainCookies.length === 1);
+
+// 10) Server plain hai, is PC par apply nahi hua: khaali local upload nahi
+const p5 = makeProfile('p5');
+plan = core.planMissingSessionUploads([p5],
+  { p5: { saved_at: Date.now() + 100000, has_plain: true } }, new Set(), syncKey,
+  () => [{ name: 'datr', value: 'x', domain: '.facebook.com', path: '/' }]);
+ok('server plain downgrade nahi hota', plan.length === 0);
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

@@ -15,7 +15,7 @@ const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log((co
 
 const profiles = Array.from({ length: 50 }, (_, i) => ({ id: 'p' + i }));
 const server = {};
-for (let i = 0; i < 50; i++) server['p' + i] = 1000 + i;
+for (let i = 0; i < 50; i++) server['p' + i] = { saved_at: 1000 + i, has_plain: true };
 
 // Sab synced
 let st = core.computeSyncStatus(profiles, server, [], '2026-12-27 06:03', false);
@@ -26,7 +26,7 @@ ok('uploading false', st.uploading === false);
 
 // 30 server par, 20 queue mein uploading
 const partial = {};
-for (let i = 0; i < 30; i++) partial['p' + i] = 1000;
+for (let i = 0; i < 30; i++) partial['p' + i] = { saved_at: 1000, has_plain: true };
 const pending = Array.from({ length: 20 }, (_, i) => 'p' + (30 + i));
 st = core.computeSyncStatus(profiles, partial, pending, '', true);
 ok('30 synced, 20 pending', st.synced === 30 && st.pending === 20, JSON.stringify(st));
@@ -45,6 +45,12 @@ ok('0 synced, 50 missing', st.synced === 0 && st.missing === 50 && st.state === 
 // Khaali list
 st = core.computeSyncStatus([], {}, [], '', false);
 ok('khaali list 100%', st.total === 0 && st.percent === 100 && st.state === 'synced');
+
+// File-only blob (has_plain nahi) synced nahi ginti: login nahi deti
+const fileOnly = {};
+for (let i = 0; i < 50; i++) fileOnly['p' + i] = { saved_at: 2000, has_plain: false };
+st = core.computeSyncStatus(profiles, fileOnly, [], '', false);
+ok('file-only 0 synced, 50 missing', st.synced === 0 && st.missing === 50 && st.state === 'partial', JSON.stringify(st));
 
 // Wiring: Settings card + live event + IPC maujood
 const main = fs.readFileSync(new URL('../src/main/main.js', import.meta.url), 'utf8');

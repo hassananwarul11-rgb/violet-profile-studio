@@ -332,7 +332,7 @@ $key = [Security.Cryptography.ProtectedData]::Unprotect($encKey, $null, 'Current
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public class OrbitSqlite {
-  [DllImport("winsqlite3.dll")] public static extern int sqlite3_open_v2(string f, out IntPtr db, int flags, string vfs);
+  [DllImport("winsqlite3.dll")] public static extern int sqlite3_open_v2(string f, out IntPtr db, int flags, IntPtr vfs);
   [DllImport("winsqlite3.dll")] public static extern int sqlite3_prepare_v2(IntPtr db, string sql, int n, out IntPtr stmt, IntPtr tail);
   [DllImport("winsqlite3.dll")] public static extern int sqlite3_step(IntPtr stmt);
   [DllImport("winsqlite3.dll")] public static extern IntPtr sqlite3_column_text(IntPtr stmt, int i);
@@ -344,8 +344,11 @@ public class OrbitSqlite {
   [DllImport("winsqlite3.dll")] public static extern int sqlite3_close(IntPtr db);
 }
 "@
+$tmpDb = Join-Path $env:TEMP ('orbit-cookies-' + [Guid]::NewGuid().ToString('N') + '.db')
+Copy-Item -LiteralPath $env:ORBIT_DB -Destination $tmpDb -Force
+foreach ($suffix in '-wal','-shm') { if (Test-Path -LiteralPath ($env:ORBIT_DB + $suffix)) { Copy-Item -LiteralPath ($env:ORBIT_DB + $suffix) -Destination ($tmpDb + $suffix) -Force } }
 $db = [IntPtr]::Zero
-if ([OrbitSqlite]::sqlite3_open_v2($env:ORBIT_DB, [ref]$db, 1, $null) -ne 0) { throw 'db open failed' }
+if ([OrbitSqlite]::sqlite3_open_v2($tmpDb, [ref]$db, 2, [IntPtr]::Zero) -ne 0) { throw 'db open failed' }
 $sql = "SELECT host_key,name,value,path,expires_utc,is_secure,is_httponly,encrypted_value FROM cookies"
 $stmt = [IntPtr]::Zero
 if ([OrbitSqlite]::sqlite3_prepare_v2($db, $sql, -1, [ref]$stmt, [IntPtr]::Zero) -ne 0) { throw 'prepare failed' }
@@ -367,6 +370,7 @@ while ([OrbitSqlite]::sqlite3_step($stmt) -eq 100) {
   }
 }
 [void][OrbitSqlite]::sqlite3_finalize($stmt); [void][OrbitSqlite]::sqlite3_close($db)
+Remove-Item -LiteralPath $tmpDb, ($tmpDb + '-wal'), ($tmpDb + '-shm') -Force -ErrorAction SilentlyContinue
 [pscustomobject]@{ key = [Convert]::ToBase64String($key); rows = $rows } | ConvertTo-Json -Depth 4 -Compress
 `;
     try {
@@ -539,7 +543,8 @@ function readSessionMarker(profileId) {
  * profile server session ko overwrite na kare). Marker/blob saved_at
  * server ke barabar ya aage ho to dobara upload nahi hota.
  * Return: [{profile, action:'harvest'|'upload'}] */
-function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key) {
+function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key, exportFn) {
+  const doExport = exportFn || exportPlainCookies;
   const plan = [];
   if (!key) return plan;
   const running = runningIds instanceof Set ? runningIds : new Set(runningIds || []);
@@ -555,6 +560,10 @@ function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key)
     const serverHasPlain = Boolean(serverMeta && typeof serverMeta === 'object' && serverMeta.has_plain);
     const blob = readSessionEnc(profile.id);
     const blobSavedAt = blob && blob.enc ? (parseInt(blob.saved_at, 10) || 0) : 0;
+    if (serverHasPlain && !(blob && blob.has_plain)) {
+      const marker = readSessionMarker(profile.id);
+      if (!marker || (parseInt(marker.plain_applied_at, 10) || 0) < serverSavedAt) continue;
+    }
     // Server ke paas local se naya ya barabar session hai: kuch nahi karna.
     // (Restore par file mtime blob wali rakhi jati hai, is liye wohi
     // session dobara upload nahi hoti.)
@@ -564,12 +573,17 @@ function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key)
       // Sirf tab jab is PC par plain export mumkin ho, warna loop na bane.
       if (!serverHasPlain && !(blob && blob.has_plain)) {
         let plain = [];
-        try { plain = exportPlainCookies(profile); } catch (_) {}
+        try { plain = doExport(profile); } catch (_) {}
         if (plain.length) { plan.push({ profile, action: 'harvest', plainCookies: plain }); continue; }
       }
       continue;
     }
     if (blobSavedAt > serverSavedAt && blobSavedAt >= localMtime) {
+      if (!(blob && blob.has_plain)) {
+        let plain = [];
+        try { plain = doExport(profile); } catch (_) {}
+        if (plain.length) { plan.push({ profile, action: 'harvest', plainCookies: plain }); continue; }
+      }
       plan.push({ profile, action: 'upload' }); // blob tayyar hai, sirf bhejna hai
     } else {
       plan.push({ profile, action: 'harvest' }); // local Cookies se naya blob banao
@@ -636,7 +650,7 @@ function computeSyncStatus(profiles, serverSavedAtById, pendingIds, lastSync, up
   for (const x of list) {
     const meta = server[x.id];
     const savedAt = parseInt(meta && typeof meta === 'object' ? meta.saved_at : meta, 10) || 0;
-    if (!pending.has(x.id) && savedAt > 0) synced += 1;
+    if (!pending.has(x.id) && savedAt > 0 && meta && typeof meta === 'object' && meta.has_plain) synced += 1;
   }
   const total = list.length;
   const pendingCount = list.filter((x) => pending.has(x.id)).length;
