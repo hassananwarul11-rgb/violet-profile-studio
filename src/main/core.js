@@ -13,7 +13,7 @@ const https = require('https');
 const http = require('http');
 const net = require('net');
 const zlib = require('zlib');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const APP_VERSION = require('../../package.json').version;
 const SERVER_URL = 'https://orbit-browser.pubstats.workers.dev';
@@ -268,7 +268,162 @@ function walkFiles(dir, out) {
   }
   return out;
 }
-function collectSessionPayload(profile) {
+
+/* ---- plain cookie export/import (DPAPI masla) ----
+ * Cookies DB ki values usi PC/user ke DPAPI key se bandhi hoti hain,
+ * is liye file doosray PC par login nahi deti. Hal: jis PC par DPAPI
+ * khulta hai wahan cookies plain parho, user-password encryption wale
+ * session blob mein bhejo; doosray PC par profile khulne par engine
+ * khud apne hisaab se dobara encrypt karke laga dega (CDP setCookies).
+ * Cookie values kabhi log nahi hoti. */
+function normalizePlainCookies(list) {
+  const out = [];
+  for (const c of list || []) {
+    if (!c || !c.name || !c.domain) continue;
+    const item = {
+      name: String(c.name), value: String(c.value || ''),
+      domain: String(c.domain), path: String(c.path || '/'),
+      secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly),
+    };
+    const exp = Number(c.expires);
+    if (exp > 0) item.expires = exp;
+    if (c.sameSite && ['Strict', 'Lax', 'None'].includes(c.sameSite)) item.sameSite = c.sameSite;
+    out.push(item);
+  }
+  return out;
+}
+function encryptCookieValueV10(value, key) {
+  const nonce = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  const ct = Buffer.concat([cipher.update(String(value), 'utf8'), cipher.final()]);
+  return Buffer.concat([Buffer.from('v10'), nonce, ct, cipher.getAuthTag()]);
+}
+function decryptCookieValueV10(buf, key) {
+  const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || '', 'base64');
+  if (raw.length < 3 + 12 + 16 || raw.subarray(0, 3).toString() !== 'v10') return null;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(3, 15));
+    decipher.setAuthTag(raw.subarray(raw.length - 16));
+    return Buffer.concat([decipher.update(raw.subarray(15, raw.length - 16)), decipher.final()]).toString('utf8');
+  } catch (_) { return null; }
+}
+/* Windows par Local State ki DPAPI key kholo aur Cookies SQLite parho.
+ * PowerShell sirf encrypted rows + khuli hui key deta hai (stdout, log
+ * nahi); plain values Node mein banti hain aur seedha encrypted blob
+ * mein jati hain. Test ke liye rows/key inject ho sakte hain. */
+function exportPlainCookies(profile, opts) {
+  const o = opts || {};
+  let rows = o.rows || null;
+  let key = o.key || null;
+  if (!rows) {
+    if (process.platform !== 'win32') return [];
+    const root = path.join(PROFILES_DIR, String(profile.id));
+    const db = [path.join(root, 'Default', 'Network', 'Cookies'),
+      path.join(root, 'Default', 'Cookies')].find((f) => fs.existsSync(f));
+    const localState = path.join(root, 'Local State');
+    if (!db || !fs.existsSync(localState)) return [];
+    const script = `
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Security
+$ls = Get-Content -LiteralPath $env:ORBIT_LS -Raw | ConvertFrom-Json
+$encKey = [Convert]::FromBase64String($ls.os_crypt.encrypted_key)
+if ([Text.Encoding]::ASCII.GetString($encKey[0..4]) -eq 'DPAPI') { $encKey = $encKey[5..($encKey.Length-1)] }
+$key = [Security.Cryptography.ProtectedData]::Unprotect($encKey, $null, 'CurrentUser')
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class OrbitSqlite {
+  [DllImport("winsqlite3.dll")] public static extern int sqlite3_open_v2(string f, out IntPtr db, int flags, string vfs);
+  [DllImport("winsqlite3.dll")] public static extern int sqlite3_prepare_v2(IntPtr db, string sql, int n, out IntPtr stmt, IntPtr tail);
+  [DllImport("winsqlite3.dll")] public static extern int sqlite3_step(IntPtr stmt);
+  [DllImport("winsqlite3.dll")] public static extern IntPtr sqlite3_column_text(IntPtr stmt, int i);
+  [DllImport("winsqlite3.dll")] public static extern IntPtr sqlite3_column_blob(IntPtr stmt, int i);
+  [DllImport("winsqlite3.dll")] public static extern int sqlite3_column_bytes(IntPtr stmt, int i);
+  [DllImport("winsqlite3.dll")] public static extern double sqlite3_column_double(IntPtr stmt, int i);
+  [DllImport("winsqlite3.dll")] public static extern int sqlite3_column_int(IntPtr stmt, int i);
+  [DllImport("winsqlite3.dll")] public static extern int sqlite3_finalize(IntPtr stmt);
+  [DllImport("winsqlite3.dll")] public static extern int sqlite3_close(IntPtr db);
+}
+"@
+$db = [IntPtr]::Zero
+if ([OrbitSqlite]::sqlite3_open_v2($env:ORBIT_DB, [ref]$db, 1, $null) -ne 0) { throw 'db open failed' }
+$sql = "SELECT host_key,name,value,path,expires_utc,is_secure,is_httponly,encrypted_value FROM cookies"
+$stmt = [IntPtr]::Zero
+if ([OrbitSqlite]::sqlite3_prepare_v2($db, $sql, -1, [ref]$stmt, [IntPtr]::Zero) -ne 0) { throw 'prepare failed' }
+$rows = @()
+while ([OrbitSqlite]::sqlite3_step($stmt) -eq 100) {
+  $len = [OrbitSqlite]::sqlite3_column_bytes($stmt, 7)
+  $ptr = [OrbitSqlite]::sqlite3_column_blob($stmt, 7)
+  $bytes = New-Object byte[] $len
+  if ($len -gt 0) { [Runtime.InteropServices.Marshal]::Copy($ptr, $bytes, 0, $len) }
+  $rows += [pscustomobject]@{
+    domain = [Runtime.InteropServices.Marshal]::PtrToStringAnsi([OrbitSqlite]::sqlite3_column_text($stmt,0))
+    name = [Runtime.InteropServices.Marshal]::PtrToStringAnsi([OrbitSqlite]::sqlite3_column_text($stmt,1))
+    value = [Runtime.InteropServices.Marshal]::PtrToStringAnsi([OrbitSqlite]::sqlite3_column_text($stmt,2))
+    path = [Runtime.InteropServices.Marshal]::PtrToStringAnsi([OrbitSqlite]::sqlite3_column_text($stmt,3))
+    expires_utc = [OrbitSqlite]::sqlite3_column_double($stmt,4)
+    secure = [OrbitSqlite]::sqlite3_column_int($stmt,5)
+    httpOnly = [OrbitSqlite]::sqlite3_column_int($stmt,6)
+    enc = [Convert]::ToBase64String($bytes)
+  }
+}
+[void][OrbitSqlite]::sqlite3_finalize($stmt); [void][OrbitSqlite]::sqlite3_close($db)
+[pscustomobject]@{ key = [Convert]::ToBase64String($key); rows = $rows } | ConvertTo-Json -Depth 4 -Compress
+`;
+    try {
+      const out = execFileSync('powershell',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
+        { encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 32 * 1024 * 1024,
+          env: Object.assign({}, process.env, { ORBIT_DB: db, ORBIT_LS: localState }) });
+      const parsed = JSON.parse(out);
+      key = Buffer.from(parsed.key, 'base64');
+      rows = Array.isArray(parsed.rows) ? parsed.rows : [parsed.rows].filter(Boolean);
+    } catch (_) { return []; }
+  }
+  const plain = [];
+  for (const r of rows || []) {
+    let value = r.value || '';
+    if (!value && r.enc && key) value = decryptCookieValueV10(Buffer.from(r.enc, 'base64'), key) || '';
+    if (!value && r.enc) continue; // khul nahi saka: khaali cookie mat bhejo
+    // Chromium expires_utc: 1601 se microseconds; CDP expires: unix seconds.
+    let expires = Number(r.expires) || 0;
+    if (!expires && Number(r.expires_utc) > 0) {
+      expires = Math.floor(Number(r.expires_utc) / 1000000) - 11644473600;
+      if (expires <= 0) expires = 0;
+    }
+    plain.push({ name: r.name, value, domain: r.domain, path: r.path || '/',
+      secure: Boolean(r.secure), httpOnly: Boolean(r.httpOnly), expires });
+  }
+  return normalizePlainCookies(plain);
+}
+function plainCookiesFromBlob(profile, key) {
+  if (!key) return [];
+  const blob = readSessionEnc(profile.id);
+  if (!blob || !blob.enc) return [];
+  try {
+    const payload = decryptSession(key, profile.id, blob.enc);
+    return normalizePlainCookies(payload.cookies_plain || []);
+  } catch (_) { return []; }
+}
+function markPlainApplied(profileId, savedAt, key) {
+  let marker = {};
+  try { marker = JSON.parse(fs.readFileSync(sessionMarkerPath(profileId), 'utf8')); } catch (_) {}
+  marker.plain_applied_at = parseInt(savedAt, 10) || Date.now();
+  if (key) marker.key_id = syncKeyId(key);
+  try {
+    fs.mkdirSync(path.dirname(sessionMarkerPath(profileId)), { recursive: true });
+    fs.writeFileSync(sessionMarkerPath(profileId), JSON.stringify(marker), 'utf8');
+  } catch (_) {}
+}
+function plainNeedsApply(profile) {
+  const blob = readSessionEnc(profile.id);
+  if (!blob || !blob.enc || !blob.has_plain) return false;
+  try {
+    const marker = JSON.parse(fs.readFileSync(sessionMarkerPath(profile.id), 'utf8'));
+    return (parseInt(marker.plain_applied_at, 10) || 0) < (parseInt(blob.saved_at, 10) || 0);
+  } catch (_) { return true; }
+}
+
+function collectSessionPayload(profile, plainCookies) {
   // Cookies + web storage files + sensitive fields, for encryption.
   // Cache folders are never included. (Plain-cookie export needs DPAPI +
   // SQLite, unavailable with Node built-ins only; the Cookies DB file and
@@ -292,7 +447,7 @@ function collectSessionPayload(profile) {
   for (const k of SENSITIVE_FIELDS) fields[k] = profile[k] || '';
   const pd = profile.proxy_detail || {};
   if (pd.password) fields.proxy_password = pd.password;
-  return { files, fields, cookies_plain: [] };
+  return { files, fields, cookies_plain: normalizePlainCookies(plainCookies || []) };
 }
 function syncKeyId(key) {
   if (!key) return '';
@@ -305,14 +460,18 @@ function writeSessionMarker(profileId, savedAt, key) {
       JSON.stringify({ saved_at: parseInt(savedAt, 10) || 0, key_id: syncKeyId(key) }), 'utf8');
   } catch (_) {}
 }
-function harvestProfileSession(profile, key) {
+function harvestProfileSession(profile, key, plainCookies) {
   if (!key) return null;
-  const payload = collectSessionPayload(profile);
+  let plain = plainCookies;
+  if (plain === undefined) {
+    try { plain = exportPlainCookies(profile); } catch (_) { plain = []; }
+  }
+  const payload = collectSessionPayload(profile, plain);
   if (!Object.keys(payload.files).length && !Object.values(payload.fields).some(Boolean)) return null;
   const savedAt = Date.now();
   const enc = encryptSession(key, profile.id, payload);
   fs.mkdirSync(path.dirname(sessionEncPath(profile.id)), { recursive: true });
-  fs.writeFileSync(sessionEncPath(profile.id), JSON.stringify({ v: 1, saved_at: savedAt, enc }), 'utf8');
+  fs.writeFileSync(sessionEncPath(profile.id), JSON.stringify({ v: 2, saved_at: savedAt, has_plain: payload.cookies_plain.length > 0, enc }), 'utf8');
   writeSessionMarker(profile.id, savedAt, key);
   profile.session_saved_at = savedAt;
   return savedAt;
@@ -391,13 +550,23 @@ function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key)
     if (!localMtime) continue;
     const loggedOutAt = parseInt(profile.logged_out_at, 10) || 0;
     if (loggedOutAt > 0 && loggedOutAt >= localMtime) continue;
-    const serverSavedAt = parseInt(server[profile.id], 10) || 0;
+    const serverMeta = server[profile.id];
+    const serverSavedAt = parseInt(serverMeta && typeof serverMeta === 'object' ? serverMeta.saved_at : serverMeta, 10) || 0;
+    const serverHasPlain = Boolean(serverMeta && typeof serverMeta === 'object' && serverMeta.has_plain);
     const blob = readSessionEnc(profile.id);
     const blobSavedAt = blob && blob.enc ? (parseInt(blob.saved_at, 10) || 0) : 0;
     // Server ke paas local se naya ya barabar session hai: kuch nahi karna.
     // (Restore par file mtime blob wali rakhi jati hai, is liye wohi
     // session dobara upload nahi hoti.)
     if (serverSavedAt > 0 && serverSavedAt >= blobSavedAt && serverSavedAt >= localMtime) {
+      // Purana file-only blob (plain cookies nahi): DPAPI ki wajah se
+      // doosray PC par login nahi aata, is liye aik dafa upgrade harvest.
+      // Sirf tab jab is PC par plain export mumkin ho, warna loop na bane.
+      if (!serverHasPlain && !(blob && blob.has_plain)) {
+        let plain = [];
+        try { plain = exportPlainCookies(profile); } catch (_) {}
+        if (plain.length) { plan.push({ profile, action: 'harvest', plainCookies: plain }); continue; }
+      }
       continue;
     }
     if (blobSavedAt > serverSavedAt && blobSavedAt >= localMtime) {
@@ -415,7 +584,11 @@ function restoreProfileSession(profile, key) {
   let payload;
   try { payload = decryptSession(key, profile.id, blob.enc); } catch (_) { return false; }
   const root = path.join(PROFILES_DIR, String(profile.id), 'Default');
+  const hasPlain = Array.isArray(payload.cookies_plain) && payload.cookies_plain.length > 0;
   for (const [rel, b64] of Object.entries(payload.files || {})) {
+    // Plain cookies hain to DPAPI-bandhi Cookies/Local State file is PC
+    // par mat lagao, warna engine apni key kho dega aur login nahi aayega.
+    if (hasPlain && (rel === '../Local State' || /(^|\/)Cookies(-journal)?$/.test(rel))) continue;
     if (rel === '../Local State') {
       const target = path.join(PROFILES_DIR, String(profile.id), 'Local State');
       try { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, Buffer.from(b64, 'base64')); } catch (_) {}
@@ -439,7 +612,7 @@ function restoreProfileSession(profile, key) {
     profile.proxy_detail.password = fields.proxy_password;
   }
   writeSessionMarker(profile.id, blob.saved_at, key);
-  return true;
+  return hasPlain ? { plainCookies: normalizePlainCookies(payload.cookies_plain), saved_at: blob.saved_at } : true;
 }
 function sessionNeedsRestore(profile) {
   const blob = readSessionEnc(profile.id);
@@ -461,7 +634,9 @@ function computeSyncStatus(profiles, serverSavedAtById, pendingIds, lastSync, up
   const pending = new Set(pendingIds || []);
   let synced = 0;
   for (const x of list) {
-    if (!pending.has(x.id) && (parseInt(server[x.id], 10) || 0) > 0) synced += 1;
+    const meta = server[x.id];
+    const savedAt = parseInt(meta && typeof meta === 'object' ? meta.saved_at : meta, 10) || 0;
+    if (!pending.has(x.id) && savedAt > 0) synced += 1;
   }
   const total = list.length;
   const pendingCount = list.filter((x) => pending.has(x.id)).length;
@@ -1493,6 +1668,8 @@ module.exports = {
   recoverProfileSession, hasLocalSessionFiles, syncKeyId,
   localSessionMtime, readSessionMarker, planMissingSessionUploads,
   publicProfileData, sessionEncPath, sessionMarkerPath, computeSyncStatus,
+  normalizePlainCookies, encryptCookieValueV10, decryptCookieValueV10,
+  exportPlainCookies, plainCookiesFromBlob, markPlainApplied, plainNeedsApply,
   clearProfileCache, clearCache, dirSize,
   engineInstalled, downloadEngine, downloadFile,
   profileSeed, aliasResolution, aliasCores, capCores, capDeviceMemory, aliasAnchor,

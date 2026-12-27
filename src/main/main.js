@@ -16,7 +16,8 @@ const {
   isServerUser, planLimits, isOwnerAccount, serverRequest,
   deriveSyncKey, encryptSession, decryptSession, readSessionEnc,
   harvestProfileSession, restoreProfileSession, sessionNeedsRestore, recoverProfileSession,
-  planMissingSessionUploads, computeSyncStatus,
+  planMissingSessionUploads, computeSyncStatus, plainCookiesFromBlob,
+  markPlainApplied, plainNeedsApply, normalizePlainCookies,
   publicProfileData, sessionEncPath, clearProfileCache, clearCache,
   engineInstalled, downloadEngine, buildLaunch, LocalProxyForwarder,
   checkProxyConnection, checkForUpdate, downloadUpdate, sha256Hex, nowStr, fmtBytes,
@@ -191,7 +192,7 @@ async function syncUp(profiles, forceEmptyIds) {
       (ms(p.logged_out_at) > 0 && ms(p.logged_out_at) >= ms(p.session_saved_at));
     if (blob && blob.enc && !cleared) {
       batch.push({ id: p.id, name: p.name, data: publicProfileData(p),
-        cookies: { v: 1, saved_at: ms(blob.saved_at), enc: blob.enc } });
+        cookies: { v: 2, saved_at: ms(blob.saved_at), has_plain: Boolean(blob.has_plain), enc: blob.enc } });
     } else if (cleared || !p.server_user_id) {
       batch.push({ id: p.id, name: p.name, data: publicProfileData(p), cookies: [] });
     } else {
@@ -270,7 +271,7 @@ async function syncDown() {
   const serverSessionSavedAt = {};
   for (const sp of serverProfiles) {
     serverSessionSavedAt[sp.id] = (sp.cookies && typeof sp.cookies === 'object' && sp.cookies.enc)
-      ? (parseInt(sp.cookies.saved_at, 10) || 0) : 0;
+      ? { saved_at: parseInt(sp.cookies.saved_at, 10) || 0, has_plain: Boolean(sp.cookies.has_plain) } : 0;
   }
   lastServerSessionSavedAt = serverSessionSavedAt;
   const localById = new Map(data.profiles.map((p) => [p.id, p]));
@@ -366,7 +367,7 @@ async function syncDown() {
       if (up.ok) {
         for (const p of recoveredProfiles) {
           const blob = readSessionEnc(p.id);
-          if (blob) serverSessionSavedAt[p.id] = parseInt(blob.saved_at, 10) || 0;
+          if (blob) serverSessionSavedAt[p.id] = { saved_at: parseInt(blob.saved_at, 10) || 0, has_plain: Boolean(blob.has_plain) };
         }
       }
     }
@@ -402,14 +403,14 @@ async function uploadMissingSessions(plan) {
     if (running.has(p.id)) continue; // is doran khul gayi: disturb nahi
     try {
       if (item.action === 'harvest') {
-        if (!harvestProfileSession(p, syncKey)) continue;
+        if (!harvestProfileSession(p, syncKey, item.plainCookies)) continue;
         saveData(data);
       }
       const up = await syncUp([p]);
       if (up.ok) {
         uploaded += 1;
         const blob = readSessionEnc(p.id);
-        if (blob) lastServerSessionSavedAt[p.id] = parseInt(blob.saved_at, 10) || Date.now();
+        if (blob) lastServerSessionSavedAt[p.id] = { saved_at: parseInt(blob.saved_at, 10) || Date.now(), has_plain: Boolean(blob.has_plain) };
       }
     } catch (_) { /* ek fail ho to baqi queue chalti rahe */ }
     const idx = pendingIds.indexOf(p.id);
@@ -720,43 +721,70 @@ function findProfile(idOrProfile) {
  * The pipe stays open but idle for the profile's lifetime; closing
  * it can terminate the browser. */
 const devPipes = new Map(); // profileId -> { write, read }
+
+function ensurePipe(profileId, child) {
+  let conn = devPipes.get(profileId);
+  if (conn) return conn;
+  const write = child.stdio && child.stdio[3];
+  const read = child.stdio && child.stdio[4];
+  if (!write || !read) return null;
+  conn = { write, read, nextId: 1, buffer: '', pending: new Map() };
+  conn.send = (method, params, sessionId) => new Promise((res) => {
+    const id = conn.nextId++;
+    conn.pending.set(id, res);
+    const msg = { id, method, params: params || {} };
+    if (sessionId) msg.sessionId = sessionId;
+    try { write.write(JSON.stringify(msg) + '\0'); }
+    catch (_) { conn.pending.delete(id); res(null); }
+    setTimeout(() => {
+      if (conn.pending.has(id)) { conn.pending.delete(id); res(null); }
+    }, 6000);
+  });
+  read.on('data', (chunk) => {
+    conn.buffer += chunk.toString('utf8');
+    let idx;
+    while ((idx = conn.buffer.indexOf('\0')) >= 0) {
+      const raw = conn.buffer.slice(0, idx);
+      conn.buffer = conn.buffer.slice(idx + 1);
+      if (!raw.trim()) continue;
+      let msg = null;
+      try { msg = JSON.parse(raw); } catch (_) { continue; }
+      if (msg.id && conn.pending.has(msg.id)) {
+        conn.pending.get(msg.id)(msg); conn.pending.delete(msg.id);
+      }
+    }
+  });
+  read.on('error', () => {});
+  write.on('error', () => {});
+  devPipes.set(profileId, conn);
+  return conn;
+}
+/* Plain cookies engine ko do, engine apne DPAPI hisaab se encrypt karke
+ * laga dega. Values kabhi log nahi hoti. */
+async function importPlainCookiesViaPipe(profile, child, plainCookies) {
+  const cookies = normalizePlainCookies(plainCookies || []);
+  if (!cookies.length) return false;
+  const conn = ensurePipe(profile.id, child);
+  if (!conn) return false;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const reply = await conn.send('Storage.setCookies', { cookies });
+    if (reply && !reply.error) return true;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return false;
+}
+async function exportPlainCookiesViaPipe(profile, child) {
+  const conn = ensurePipe(profile.id, child);
+  if (!conn) return [];
+  const reply = await conn.send('Storage.getCookies', {});
+  const list = reply && reply.result && reply.result.cookies;
+  return normalizePlainCookies(Array.isArray(list) ? list : []);
+}
+
 function applyDeveloperModeViaPipe(profileId, child, want) {
   return new Promise((resolve) => {
-    let conn = devPipes.get(profileId);
-    if (!conn) {
-      const write = child.stdio && child.stdio[3];
-      const read = child.stdio && child.stdio[4];
-      if (!write || !read) return resolve(false);
-      conn = { write, read, nextId: 1, buffer: '', pending: new Map() };
-      conn.send = (method, params, sessionId) => new Promise((res) => {
-        const id = conn.nextId++;
-        conn.pending.set(id, res);
-        const msg = { id, method, params: params || {} };
-        if (sessionId) msg.sessionId = sessionId;
-        try { write.write(JSON.stringify(msg) + '\0'); }
-        catch (_) { conn.pending.delete(id); res(null); }
-        setTimeout(() => {
-          if (conn.pending.has(id)) { conn.pending.delete(id); res(null); }
-        }, 4000);
-      });
-      read.on('data', (chunk) => {
-        conn.buffer += chunk.toString('utf8');
-        let idx;
-        while ((idx = conn.buffer.indexOf('\0')) >= 0) {
-          const raw = conn.buffer.slice(0, idx);
-          conn.buffer = conn.buffer.slice(idx + 1);
-          if (!raw.trim()) continue;
-          let msg = null;
-          try { msg = JSON.parse(raw); } catch (_) { continue; }
-          if (msg.id && conn.pending.has(msg.id)) {
-            conn.pending.get(msg.id)(msg); conn.pending.delete(msg.id);
-          }
-        }
-      });
-      read.on('error', () => {});
-      write.on('error', () => {});
-      devPipes.set(profileId, conn);
-    }
+    const conn = ensurePipe(profileId, child);
+    if (!conn) return resolve(false);
     const send = conn.send;
     const expression = '(() => { let toggle = null;' +
       ' const visit = (root) => { if (!root) return;' +
@@ -827,7 +855,19 @@ async function openProfile(idOrProfile, opts) {
       return { ok: false, code: 'limit', limit: 'opens', used, max: lim, error: msg };
     }
   }
-  if (sessionNeedsRestore(profile)) restoreProfileSession(profile, syncKey);
+  let plainToImport = [];
+  let plainSavedAt = 0;
+  if (sessionNeedsRestore(profile)) {
+    const restored = restoreProfileSession(profile, syncKey);
+    if (restored && restored.plainCookies) {
+      plainToImport = restored.plainCookies;
+      plainSavedAt = restored.saved_at || 0;
+    }
+  } else if (plainNeedsApply(profile)) {
+    plainToImport = plainCookiesFromBlob(profile, syncKey);
+    const blob = readSessionEnc(profile.id);
+    plainSavedAt = blob ? (parseInt(blob.saved_at, 10) || 0) : 0;
+  }
   let launch;
   try {
     launch = await buildLaunch(profile, data);
@@ -870,6 +910,11 @@ async function openProfile(idOrProfile, opts) {
     return { ok: false, error: 'Profile could not open: ' + e.message };
   }
   running.set(profile.id, child);
+  if (plainToImport.length) {
+    importPlainCookiesViaPipe(profile, child, plainToImport)
+      .then((done) => { if (done) markPlainApplied(profile.id, plainSavedAt, syncKey); })
+      .catch(() => {});
+  }
   applyDeveloperModeViaPipe(profile.id, child, launch.developerMode === true)
     .catch(() => {});
   profile.status = 'Running';
@@ -921,7 +966,7 @@ function focusProfile(idOrProfile) {
   } catch (_) { /* window front na aaye to selection phir bhi ho chuki hai */ }
   return { ok: true, focused: true, running: [...running.keys()] };
 }
-function closeProfile(idOrProfile) {
+async function closeProfile(idOrProfile) {
   const profile = findProfile(idOrProfile);
   const id = profile ? profile.id : (typeof idOrProfile === 'string' ? idOrProfile : (idOrProfile || {}).id);
   const child = running.get(id);
@@ -929,6 +974,16 @@ function closeProfile(idOrProfile) {
     if (profile) { profile.status = 'Ready'; saveData(data); }
     return { ok: true, running: [...running.keys()] };
   }
+  // Band honay se pehle plain cookies engine se lo taake doosray PC par
+  // login aaye; phir harvest + sync, phir graceful band.
+  try {
+    const plain = await exportPlainCookiesViaPipe(profile || { id }, child);
+    if (plain.length && profile && syncKey) {
+      harvestProfileSession(profile, syncKey, plain);
+      saveData(data);
+      if (isServerUser(data)) syncUp([profile]).catch(() => {});
+    }
+  } catch (_) {}
   // Graceful pehle (cookies flush hon), 10s baad force.
   if (process.platform === 'win32') {
     try { spawn('taskkill', ['/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' }); } catch (_) {}
