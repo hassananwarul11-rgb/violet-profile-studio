@@ -721,6 +721,8 @@ function findProfile(idOrProfile) {
  * The pipe stays open but idle for the profile's lifetime; closing
  * it can terminate the browser. */
 const devPipes = new Map(); // profileId -> { write, read }
+const cookieCache = new Map(); // profileId -> { plain, at } CDP fresh cache
+const cookieCacheTimers = new Map();
 
 function ensurePipe(profileId, child) {
   let conn = devPipes.get(profileId);
@@ -769,7 +771,8 @@ async function importPlainCookiesViaPipe(profile, child, plainCookies) {
   // Engine tayyar honay ka wait: pehli kamyab reply tak retry.
   let ready = false;
   for (let attempt = 0; attempt < 25 && !ready; attempt++) {
-    const reply = await conn.send('Storage.setCookies', { cookies: cookies.slice(0, 50) });
+    let reply = await conn.send('Storage.setCookies', { cookies: cookies.slice(0, 50) });
+    if (!reply || reply.error) reply = await conn.send('Network.setCookies', { cookies: cookies.slice(0, 50) });
     if (reply && !reply.error) ready = true;
     else await new Promise((r) => setTimeout(r, 400));
   }
@@ -794,11 +797,36 @@ async function importPlainCookiesViaPipe(profile, child, plainCookies) {
 async function exportPlainCookiesViaPipe(profile, child) {
   const conn = ensurePipe(profile.id, child);
   if (!conn) return [];
-  const reply = await conn.send('Storage.getCookies', {});
-  const list = reply && reply.result && reply.result.cookies;
+  let reply = await conn.send('Storage.getCookies', {});
+  let list = reply && reply.result && reply.result.cookies;
+  if (!Array.isArray(list)) {
+    reply = await conn.send('Network.getAllCookies', {});
+    list = reply && reply.result && reply.result.cookies;
+  }
   return normalizePlainCookies(Array.isArray(list) ? list : []);
 }
 
+/* Profile khula rehne par har 15 second CDP se fresh cookies cache karo
+ * (raw I-drive tareeqa). Band honay par yahi plain cookies harvest mein
+ * save ho kar server jati hain, DPAPI export par munhasir nahi. */
+function startCookieCache(profile, child) {
+  stopCookieCache(profile.id);
+  const tick = async () => {
+    if (!running.has(profile.id)) return;
+    try {
+      const plain = await exportPlainCookiesViaPipe(profile, child);
+      if (plain.length) cookieCache.set(profile.id, { plain, at: Date.now() });
+    } catch (_) {}
+  };
+  const timer = setInterval(tick, 15000);
+  if (timer.unref) timer.unref();
+  cookieCacheTimers.set(profile.id, timer);
+  setTimeout(tick, 5000);
+}
+function stopCookieCache(profileId) {
+  const timer = cookieCacheTimers.get(profileId);
+  if (timer) { clearInterval(timer); cookieCacheTimers.delete(profileId); }
+}
 function applyDeveloperModeViaPipe(profileId, child, want) {
   return new Promise((resolve) => {
     const conn = ensurePipe(profileId, child);
@@ -938,6 +966,7 @@ async function openProfile(idOrProfile, opts) {
       if (done) markPlainApplied(profile.id, plainSavedAt, syncKey);
     } catch (_) {}
   }
+  startCookieCache(profile, child);
   applyDeveloperModeViaPipe(profile.id, child, launch.developerMode === true)
     .catch(() => {});
   profile.status = 'Running';
@@ -950,6 +979,7 @@ async function openProfile(idOrProfile, opts) {
 function onProfileExit(profileId) {
   if (!running.has(profileId)) return;
   running.delete(profileId);
+  stopCookieCache(profileId);
   devPipes.delete(profileId);
   const forwarder = forwarders.get(profileId);
   if (forwarder) { forwarder.stop(); forwarders.delete(profileId); }
@@ -958,7 +988,10 @@ function onProfileExit(profileId) {
   let savedAt = null;
   if (profile) {
     profile.status = 'Ready';
-    try { savedAt = harvestProfileSession(profile, syncKey); } catch (_) {}
+    try {
+      const cached = cookieCache.get(profileId);
+      savedAt = harvestProfileSession(profile, syncKey, cached ? cached.plain : undefined);
+    } catch (_) {}
   }
   saveData(data);
   const name = profile ? profile.name : profileId;
@@ -1001,6 +1034,7 @@ async function closeProfile(idOrProfile) {
   // login aaye; phir harvest + sync, phir graceful band.
   try {
     const plain = await exportPlainCookiesViaPipe(profile || { id }, child);
+    if (plain.length) cookieCache.set(id, { plain, at: Date.now() });
     if (plain.length && profile && syncKey) {
       harvestProfileSession(profile, syncKey, plain);
       saveData(data);

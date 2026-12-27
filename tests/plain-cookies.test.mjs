@@ -150,5 +150,12 @@ const before13 = core.readSessionEnc(profile.id);
 core.harvestProfileSession(profile, syncKey, []);
 ok('khaali harvest se blob mehfooz', core.readSessionEnc(profile.id).saved_at === before13.saved_at);
 
+
+// 14) Raw tareeqa: CDP Network fallback + 15s fresh cookie cache
+ok('CDP Network.setCookies fallback', main.includes('Network.setCookies'));
+ok('CDP Network.getAllCookies fallback', main.includes('Network.getAllCookies'));
+ok('har 15 second cookie cache', main.includes('setInterval(tick, 15000)'));
+ok('band honay par cached plain harvest', main.includes('cached ? cached.plain : undefined'));
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
