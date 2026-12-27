@@ -192,7 +192,7 @@ async function syncUp(profiles, forceEmptyIds) {
       (ms(p.logged_out_at) > 0 && ms(p.logged_out_at) >= ms(p.session_saved_at));
     if (blob && blob.enc && !cleared) {
       batch.push({ id: p.id, name: p.name, data: publicProfileData(p),
-        cookies: { v: 2, saved_at: ms(blob.saved_at), has_plain: Boolean(blob.has_plain), enc: blob.enc } });
+        cookies: { v: parseInt(blob.v, 10) || 2, saved_at: ms(blob.saved_at), has_plain: Boolean(blob.has_plain), enc: blob.enc } });
     } else if (cleared || !p.server_user_id) {
       batch.push({ id: p.id, name: p.name, data: publicProfileData(p), cookies: [] });
     } else {
@@ -271,7 +271,7 @@ async function syncDown() {
   const serverSessionSavedAt = {};
   for (const sp of serverProfiles) {
     serverSessionSavedAt[sp.id] = (sp.cookies && typeof sp.cookies === 'object' && sp.cookies.enc)
-      ? { saved_at: parseInt(sp.cookies.saved_at, 10) || 0, has_plain: Boolean(sp.cookies.has_plain) } : 0;
+      ? { saved_at: parseInt(sp.cookies.saved_at, 10) || 0, has_plain: Boolean(sp.cookies.has_plain), v: parseInt(sp.cookies.v, 10) || 0 } : 0;
   }
   lastServerSessionSavedAt = serverSessionSavedAt;
   const localById = new Map(data.profiles.map((p) => [p.id, p]));
@@ -367,7 +367,7 @@ async function syncDown() {
       if (up.ok) {
         for (const p of recoveredProfiles) {
           const blob = readSessionEnc(p.id);
-          if (blob) serverSessionSavedAt[p.id] = { saved_at: parseInt(blob.saved_at, 10) || 0, has_plain: Boolean(blob.has_plain) };
+          if (blob) serverSessionSavedAt[p.id] = { saved_at: parseInt(blob.saved_at, 10) || 0, has_plain: Boolean(blob.has_plain), v: parseInt(blob.v, 10) || 0 };
         }
       }
     }
@@ -410,7 +410,7 @@ async function uploadMissingSessions(plan) {
       if (up.ok) {
         uploaded += 1;
         const blob = readSessionEnc(p.id);
-        if (blob) lastServerSessionSavedAt[p.id] = { saved_at: parseInt(blob.saved_at, 10) || Date.now(), has_plain: Boolean(blob.has_plain) };
+        if (blob) lastServerSessionSavedAt[p.id] = { saved_at: parseInt(blob.saved_at, 10) || Date.now(), has_plain: Boolean(blob.has_plain), v: parseInt(blob.v, 10) || 0 };
       }
     } catch (_) { /* ek fail ho to baqi queue chalti rahe */ }
     const idx = pendingIds.indexOf(p.id);
@@ -766,12 +766,30 @@ async function importPlainCookiesViaPipe(profile, child, plainCookies) {
   if (!cookies.length) return false;
   const conn = ensurePipe(profile.id, child);
   if (!conn) return false;
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const reply = await conn.send('Storage.setCookies', { cookies });
-    if (reply && !reply.error) return true;
-    await new Promise((r) => setTimeout(r, 400));
+  // Engine tayyar honay ka wait: pehli kamyab reply tak retry.
+  let ready = false;
+  for (let attempt = 0; attempt < 25 && !ready; attempt++) {
+    const reply = await conn.send('Storage.setCookies', { cookies: cookies.slice(0, 50) });
+    if (reply && !reply.error) ready = true;
+    else await new Promise((r) => setTimeout(r, 400));
   }
-  return false;
+  if (!ready) return false;
+  // Baqi chunks; ek kharab cookie poora batch na rokay, is liye chunk
+  // fail ho to aik aik karke lagao.
+  for (let i = 50; i < cookies.length; i += 50) {
+    const chunk = cookies.slice(i, i + 50);
+    const reply = await conn.send('Storage.setCookies', { cookies: chunk });
+    if (!reply || reply.error) {
+      for (const c of chunk) await conn.send('Storage.setCookies', { cookies: [c] });
+    }
+  }
+  // Verify: engine se wapas parho, login cookie lagi ho tab hi applied.
+  const got = await exportPlainCookiesViaPipe(profile, child);
+  const have = new Set(got.map((c) => c.domain + '|' + c.name));
+  const wanted = cookies.filter((c) => have.has(c.domain + '|' + c.name)).length;
+  const loginWanted = cookies.filter((c) => c.name === 'c_user');
+  if (loginWanted.length && !loginWanted.some((c) => have.has(c.domain + '|' + c.name))) return false;
+  return wanted >= Math.ceil(cookies.length * 0.8);
 }
 async function exportPlainCookiesViaPipe(profile, child) {
   const conn = ensurePipe(profile.id, child);
@@ -911,9 +929,14 @@ async function openProfile(idOrProfile, opts) {
   }
   running.set(profile.id, child);
   if (plainToImport.length) {
-    importPlainCookiesViaPipe(profile, child, plainToImport)
-      .then((done) => { if (done) markPlainApplied(profile.id, plainSavedAt, syncKey); })
-      .catch(() => {});
+    // Cookies pehle lagao, phir user facebook kholay to login tayyar ho.
+    try {
+      const done = await Promise.race([
+        importPlainCookiesViaPipe(profile, child, plainToImport),
+        new Promise((r) => setTimeout(() => r(false), 20000)),
+      ]);
+      if (done) markPlainApplied(profile.id, plainSavedAt, syncKey);
+    } catch (_) {}
   }
   applyDeveloperModeViaPipe(profile.id, child, launch.developerMode === true)
     .catch(() => {});

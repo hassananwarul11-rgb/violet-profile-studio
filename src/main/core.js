@@ -280,6 +280,9 @@ function normalizePlainCookies(list) {
   const out = [];
   for (const c of list || []) {
     if (!c || !c.name || !c.domain) continue;
+    // Kharab value (purana prefix wala export) poora setCookies batch
+    // reject karwa deti hai: control/replacement chars wali cookie chhodo.
+    if (/[\u0000-\u001f\u007f\ufffd]/.test(String(c.value || ''))) continue;
     const item = {
       name: String(c.name), value: String(c.value || ''),
       domain: String(c.domain), path: String(c.path || '/'),
@@ -287,24 +290,38 @@ function normalizePlainCookies(list) {
     };
     const exp = Number(c.expires);
     if (exp > 0) item.expires = exp;
-    if (c.sameSite && ['Strict', 'Lax', 'None'].includes(c.sameSite)) item.sameSite = c.sameSite;
+    if (c.sameSite && ['Strict', 'Lax', 'None'].includes(c.sameSite) &&
+        !(c.sameSite === 'None' && !item.secure)) item.sameSite = c.sameSite;
     out.push(item);
   }
   return out;
 }
-function encryptCookieValueV10(value, key) {
+function encryptCookieValueV10(value, key, domain) {
   const nonce = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
-  const ct = Buffer.concat([cipher.update(String(value), 'utf8'), cipher.final()]);
+  // Chromium 127+ plaintext se pehle SHA256(host_key) 32-byte prefix lagata hai.
+  const plain = domain
+    ? Buffer.concat([crypto.createHash('sha256').update(String(domain), 'utf8').digest(),
+        Buffer.from(String(value), 'utf8')])
+    : Buffer.from(String(value), 'utf8');
+  const ct = Buffer.concat([cipher.update(plain), cipher.final()]);
   return Buffer.concat([Buffer.from('v10'), nonce, ct, cipher.getAuthTag()]);
 }
-function decryptCookieValueV10(buf, key) {
+function decryptCookieValueV10(buf, key, domain) {
   const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || '', 'base64');
   if (raw.length < 3 + 12 + 16 || raw.subarray(0, 3).toString() !== 'v10') return null;
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, raw.subarray(3, 15));
     decipher.setAuthTag(raw.subarray(raw.length - 16));
-    return Buffer.concat([decipher.update(raw.subarray(15, raw.length - 16)), decipher.final()]).toString('utf8');
+    let pt = Buffer.concat([decipher.update(raw.subarray(15, raw.length - 16)), decipher.final()]);
+    // Asal wajah (2.2.16): Chromium plaintext ke shuru mein SHA256(host_key)
+    // prefix hota hai. Woh value mein reh jaye to cookie kharab ho jati hai
+    // aur doosray PC par login nahi banta, chahe sync 50/50 dikhe.
+    if (domain && pt.length > 32) {
+      const prefix = crypto.createHash('sha256').update(String(domain), 'utf8').digest();
+      if (pt.subarray(0, 32).equals(prefix)) pt = pt.subarray(32);
+    }
+    return pt.toString('utf8');
   } catch (_) { return null; }
 }
 /* Windows par Local State ki DPAPI key kholo aur Cookies SQLite parho.
@@ -386,7 +403,7 @@ Remove-Item -LiteralPath $tmpDb, ($tmpDb + '-wal'), ($tmpDb + '-shm') -Force -Er
   const plain = [];
   for (const r of rows || []) {
     let value = r.value || '';
-    if (!value && r.enc && key) value = decryptCookieValueV10(Buffer.from(r.enc, 'base64'), key) || '';
+    if (!value && r.enc && key) value = decryptCookieValueV10(Buffer.from(r.enc, 'base64'), key, r.domain) || '';
     if (!value && r.enc) continue; // khul nahi saka: khaali cookie mat bhejo
     // Chromium expires_utc: 1601 se microseconds; CDP expires: unix seconds.
     let expires = Number(r.expires) || 0;
@@ -420,7 +437,7 @@ function markPlainApplied(profileId, savedAt, key) {
 }
 function plainNeedsApply(profile) {
   const blob = readSessionEnc(profile.id);
-  if (!blob || !blob.enc || !blob.has_plain) return false;
+  if (!blob || !blob.enc || !blob.has_plain || (parseInt(blob.v, 10) || 0) < 3) return false;
   try {
     const marker = JSON.parse(fs.readFileSync(sessionMarkerPath(profile.id), 'utf8'));
     return (parseInt(marker.plain_applied_at, 10) || 0) < (parseInt(blob.saved_at, 10) || 0);
@@ -470,12 +487,18 @@ function harvestProfileSession(profile, key, plainCookies) {
   if (plain === undefined) {
     try { plain = exportPlainCookies(profile); } catch (_) { plain = []; }
   }
+  // Khaali plain se purani login wali session overwrite mat karo (PC3 par
+  // profile khul-band honay se server session kharab ho jati thi).
+  const existing = readSessionEnc(profile.id);
+  if (existing && existing.has_plain && !(plain && plain.length)) {
+    return parseInt(existing.saved_at, 10) || null;
+  }
   const payload = collectSessionPayload(profile, plain);
   if (!Object.keys(payload.files).length && !Object.values(payload.fields).some(Boolean)) return null;
   const savedAt = Date.now();
   const enc = encryptSession(key, profile.id, payload);
   fs.mkdirSync(path.dirname(sessionEncPath(profile.id)), { recursive: true });
-  fs.writeFileSync(sessionEncPath(profile.id), JSON.stringify({ v: 2, saved_at: savedAt, has_plain: payload.cookies_plain.length > 0, enc }), 'utf8');
+  fs.writeFileSync(sessionEncPath(profile.id), JSON.stringify({ v: 3, saved_at: savedAt, has_plain: payload.cookies_plain.length > 0, enc }), 'utf8');
   writeSessionMarker(profile.id, savedAt, key);
   profile.session_saved_at = savedAt;
   return savedAt;
@@ -557,10 +580,25 @@ function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key,
     if (loggedOutAt > 0 && loggedOutAt >= localMtime) continue;
     const serverMeta = server[profile.id];
     const serverSavedAt = parseInt(serverMeta && typeof serverMeta === 'object' ? serverMeta.saved_at : serverMeta, 10) || 0;
-    const serverHasPlain = Boolean(serverMeta && typeof serverMeta === 'object' && serverMeta.has_plain);
+    // v<3 plain kharab hai (domain-hash prefix value mein tha): synced nahi.
+    const serverHasPlain = Boolean(serverMeta && typeof serverMeta === 'object' &&
+      serverMeta.has_plain && (parseInt(serverMeta.v, 10) || 0) >= 3);
     const blob = readSessionEnc(profile.id);
+    const blobHasPlain = Boolean(blob && blob.has_plain && (parseInt(blob.v, 10) || 0) >= 3);
     const blobSavedAt = blob && blob.enc ? (parseInt(blob.saved_at, 10) || 0) : 0;
-    if (serverHasPlain && !(blob && blob.has_plain)) {
+    const tryUpgradeHarvest = () => {
+      let plain = [];
+      try { plain = doExport(profile); } catch (_) {}
+      plain = normalizePlainCookies(plain);
+      if (!plain.length) return false;
+      // Doosray PC ki khaali/kam cookies asal session ko overwrite na karein:
+      // local export blob wali plain tadaad ke qareeb ho tab hi upgrade.
+      const blobPlainCount = plainCookiesFromBlob(profile, key).length;
+      if (blobPlainCount > 0 && plain.length < Math.ceil(blobPlainCount * 0.8)) return false;
+      plan.push({ profile, action: 'harvest', plainCookies: plain });
+      return true;
+    };
+    if (serverHasPlain && !blobHasPlain) {
       const marker = readSessionMarker(profile.id);
       if (!marker || (parseInt(marker.plain_applied_at, 10) || 0) < serverSavedAt) continue;
     }
@@ -571,20 +609,19 @@ function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key,
       // Purana file-only blob (plain cookies nahi): DPAPI ki wajah se
       // doosray PC par login nahi aata, is liye aik dafa upgrade harvest.
       // Sirf tab jab is PC par plain export mumkin ho, warna loop na bane.
-      if (!serverHasPlain && !(blob && blob.has_plain)) {
-        let plain = [];
-        try { plain = doExport(profile); } catch (_) {}
-        if (plain.length) { plan.push({ profile, action: 'harvest', plainCookies: plain }); continue; }
-      }
+      if (!serverHasPlain && !blobHasPlain) tryUpgradeHarvest();
       continue;
     }
     if (blobSavedAt > serverSavedAt && blobSavedAt >= localMtime) {
-      if (!(blob && blob.has_plain)) {
-        let plain = [];
-        try { plain = doExport(profile); } catch (_) {}
-        if (plain.length) { plan.push({ profile, action: 'harvest', plainCookies: plain }); continue; }
+      if (!blobHasPlain) {
+        if (tryUpgradeHarvest()) continue;
+        if (blob && blob.has_plain) continue; // kharab v2 upload mat karo
       }
       plan.push({ profile, action: 'upload' }); // blob tayyar hai, sirf bhejna hai
+    } else if (serverHasPlain && !blobHasPlain) {
+      const marker = readSessionMarker(profile.id);
+      if (!marker || (parseInt(marker.plain_applied_at, 10) || 0) < serverSavedAt) continue;
+      plan.push({ profile, action: 'harvest' });
     } else {
       plan.push({ profile, action: 'harvest' }); // local Cookies se naya blob banao
     }
@@ -598,7 +635,7 @@ function restoreProfileSession(profile, key) {
   let payload;
   try { payload = decryptSession(key, profile.id, blob.enc); } catch (_) { return false; }
   const root = path.join(PROFILES_DIR, String(profile.id), 'Default');
-  const hasPlain = Array.isArray(payload.cookies_plain) && payload.cookies_plain.length > 0;
+  const hasPlain = (parseInt(blob.v, 10) || 0) >= 3 && Array.isArray(payload.cookies_plain) && payload.cookies_plain.length > 0;
   for (const [rel, b64] of Object.entries(payload.files || {})) {
     // Plain cookies hain to DPAPI-bandhi Cookies/Local State file is PC
     // par mat lagao, warna engine apni key kho dega aur login nahi aayega.
@@ -650,7 +687,7 @@ function computeSyncStatus(profiles, serverSavedAtById, pendingIds, lastSync, up
   for (const x of list) {
     const meta = server[x.id];
     const savedAt = parseInt(meta && typeof meta === 'object' ? meta.saved_at : meta, 10) || 0;
-    if (!pending.has(x.id) && savedAt > 0 && meta && typeof meta === 'object' && meta.has_plain) synced += 1;
+    if (!pending.has(x.id) && savedAt > 0 && meta && typeof meta === 'object' && meta.has_plain && (parseInt(meta.v, 10) || 0) >= 3) synced += 1;
   }
   const total = list.length;
   const pendingCount = list.filter((x) => pending.has(x.id)).length;

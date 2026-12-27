@@ -55,7 +55,7 @@ ok('secure/httpOnly barkarar', plain[0].secure === true && plain[0].httpOnly ===
 // 3) Harvest plain ke saath -> blob has_plain, doosri key se plain wapas
 const savedAt = core.harvestProfileSession(profile, syncKey, plain);
 const blob = core.readSessionEnc(profile.id);
-ok('blob v2 has_plain', blob.v === 2 && blob.has_plain === true && savedAt > 0);
+ok('blob v3 has_plain', blob.v === 3 && blob.has_plain === true && savedAt > 0);
 const back = core.plainCookiesFromBlob(profile, syncKey);
 ok('blob se plain cookies wapas', back.length === 1 && back[0].name === 'c_user');
 ok('plainNeedsApply pehle true', core.plainNeedsApply(profile) === true);
@@ -78,7 +78,7 @@ const p3 = makeProfile('p3');
 // rows/key wali asal export sirf Windows par hai. Yahan plan ka meta
 // wala hissa check karo: has_plain true ho to upgrade nahi banta.
 let plan = core.planMissingSessionUploads([p3],
-  { p3: { saved_at: Date.now() + 100000, has_plain: true } }, new Set(), syncKey);
+  { p3: { saved_at: Date.now() + 100000, has_plain: true, v: 3 } }, new Set(), syncKey);
 ok('has_plain server blob dobara plan nahi', plan.length === 0);
 
 // 6) Running / logout / missing skip
@@ -113,9 +113,42 @@ ok('file-only tayyar blob upgrade harvest', plan.length === 1 && plan[0].action 
 // 10) Server plain hai, is PC par apply nahi hua: khaali local upload nahi
 const p5 = makeProfile('p5');
 plan = core.planMissingSessionUploads([p5],
-  { p5: { saved_at: Date.now() + 100000, has_plain: true } }, new Set(), syncKey,
+  { p5: { saved_at: Date.now() + 100000, has_plain: true, v: 3 } }, new Set(), syncKey,
   () => [{ name: 'datr', value: 'x', domain: '.facebook.com', path: '/' }]);
 ok('server plain downgrade nahi hota', plan.length === 0);
+
+
+// 11) Regression 2.2.16: Chromium plaintext par SHA256(host) prefix hota hai.
+//     Prefix value mein reh jaye to login kharab, sync 50/50 phir bhi fail.
+const encPrefix = core.encryptCookieValueV10('12345678901234', keyA, '.facebook.com');
+ok('prefix strip karke asal value', core.decryptCookieValueV10(encPrefix, keyA, '.facebook.com') === '12345678901234');
+const plainPrefix = core.exportPlainCookies(profile, { key: keyA, rows: [{
+  domain: '.facebook.com', name: 'c_user', value: '', path: '/',
+  expires_utc: 0, secure: 1, httpOnly: 1, enc: encPrefix.toString('base64'),
+}]});
+ok('export prefix-free c_user', plainPrefix.length === 1 && plainPrefix[0].value === '12345678901234');
+ok('kharab control-char cookie normalize mein drop',
+  core.normalizePlainCookies([{ name: 'c_user', value: 'a\u0001b', domain: '.facebook.com' }]).length === 0);
+
+// 12) Purana v2 has_plain blob upgrade harvest banta hai, v3 nahi
+const p6 = makeProfile('p6');
+core.harvestProfileSession(p6, syncKey, plain);
+const blob6 = core.readSessionEnc(p6.id);
+const fs6 = fs; const encPath6 = core.sessionEncPath(p6.id);
+fs6.writeFileSync(encPath6, JSON.stringify({ ...blob6, v: 2 }));
+plan = core.planMissingSessionUploads([p6],
+  { p6: { saved_at: blob6.saved_at, has_plain: true, v: 2 } }, new Set(), syncKey,
+  () => plain);
+ok('v2 kharab blob upgrade harvest', plan.length === 1 && plan[0].action === 'harvest');
+plan = core.planMissingSessionUploads([p6],
+  { p6: { saved_at: Date.now() + 100000, has_plain: true, v: 3 } }, new Set(), syncKey,
+  () => plain);
+ok('v3 server blob downgrade nahi', plan.length === 0);
+
+// 13) Khaali plain purani login session overwrite nahi karti
+const before13 = core.readSessionEnc(profile.id);
+core.harvestProfileSession(profile, syncKey, []);
+ok('khaali harvest se blob mehfooz', core.readSessionEnc(profile.id).saved_at === before13.saved_at);
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

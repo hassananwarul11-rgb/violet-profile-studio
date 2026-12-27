@@ -15,7 +15,7 @@ const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log((co
 
 const profiles = Array.from({ length: 50 }, (_, i) => ({ id: 'p' + i }));
 const server = {};
-for (let i = 0; i < 50; i++) server['p' + i] = { saved_at: 1000 + i, has_plain: true };
+for (let i = 0; i < 50; i++) server['p' + i] = { saved_at: 1000 + i, has_plain: true, v: 3 };
 
 // Sab synced
 let st = core.computeSyncStatus(profiles, server, [], '2026-12-27 06:03', false);
@@ -26,7 +26,7 @@ ok('uploading false', st.uploading === false);
 
 // 30 server par, 20 queue mein uploading
 const partial = {};
-for (let i = 0; i < 30; i++) partial['p' + i] = { saved_at: 1000, has_plain: true };
+for (let i = 0; i < 30; i++) partial['p' + i] = { saved_at: 1000, has_plain: true, v: 3 };
 const pending = Array.from({ length: 20 }, (_, i) => 'p' + (30 + i));
 st = core.computeSyncStatus(profiles, partial, pending, '', true);
 ok('30 synced, 20 pending', st.synced === 30 && st.pending === 20, JSON.stringify(st));
