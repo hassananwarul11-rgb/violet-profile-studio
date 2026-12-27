@@ -20,6 +20,7 @@ const {
   engineInstalled, downloadEngine, buildLaunch, LocalProxyForwarder,
   checkProxyConnection, checkForUpdate, downloadUpdate, sha256Hex, nowStr, fmtBytes,
   installExtensionFromPath, validateExtensionFolder, removeUploadedExtension,
+  applyRunningStatus, buildFocusWindowScript,
 } = core;
 
 app.setAppUserModelId('OrbitBrowser.App');
@@ -264,7 +265,9 @@ async function syncDown() {
     incoming.id = sp.id;
     incoming.name = sp.name || incoming.name || 'Profile';
     incoming.server_user_id = sp.user_id || '';
-    if (!incoming.status || incoming.status === 'Running') incoming.status = 'Ready';
+    // Server status hamesha 'Ready' hota hai; running profile ka status
+    // sync se overwrite nahi hona chahiye warna Close button gayab ho jata hai.
+    delete incoming.status;
     const local = localById.get(sp.id);
     let profile;
     if (local) {
@@ -281,6 +284,7 @@ async function syncDown() {
       data.profiles.push(incoming);
       profile = incoming;
     }
+    profile.status = running.has(profile.id) ? 'Running' : 'Ready';
     profile.owner_email = profile.server_user_id === (data.server || {}).user_id
       ? data.server.email : (profile.owner_email || '');
     const cookies = sp.cookies;
@@ -566,6 +570,8 @@ function handleDataSave(incoming) {
   const newlyRecycled = new Set(next.recycle.filter((p) => p && p.id && !oldRecycle.has(p.id)).map((p) => p.id));
   if (newlyRecycled.size) next.profiles = next.profiles.filter((p) => !newlyRecycled.has(p.id));
   core.normalizeProfileLists(next);
+  // Renderer 'open'/'closed' bhejta hai; asal status running Map se lagao.
+  applyRunningStatus(next.profiles, running.keys());
   const added = next.profiles.filter((p) => p && p.id && !oldProfiles.has(p.id));
   if (added.length) {
     if (!engineInstalled()) {
@@ -827,6 +833,21 @@ function onProfileExit(profileId) {
   }
   send('profile:closed', { id: profileId, name, freed, running: [...running.keys()] });
 }
+function focusProfile(idOrProfile) {
+  const profile = findProfile(idOrProfile);
+  const id = profile ? profile.id : (typeof idOrProfile === 'string' ? idOrProfile : (idOrProfile || {}).id);
+  const child = running.get(id);
+  if (!child) return { ok: true, focused: false, running: [...running.keys()] };
+  if (process.platform !== 'win32') return { ok: true, focused: false, running: [...running.keys()] };
+  const script = buildFocusWindowScript(child.pid);
+  if (!script) return { ok: true, focused: false, running: [...running.keys()] };
+  try {
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    spawn('powershell', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+      '-EncodedCommand', encoded], { windowsHide: true, stdio: 'ignore' });
+  } catch (_) { /* window front na aaye to selection phir bhi ho chuki hai */ }
+  return { ok: true, focused: true, running: [...running.keys()] };
+}
 function closeProfile(idOrProfile) {
   const profile = findProfile(idOrProfile);
   const id = profile ? profile.id : (typeof idOrProfile === 'string' ? idOrProfile : (idOrProfile || {}).id);
@@ -993,6 +1014,8 @@ function registerIpc() {
     payload && payload.id !== undefined ? payload.id : payload,
     payload && typeof payload === 'object' ? payload : {})));
   ipcMain.handle('profile:close', wrap(async (payload) => closeProfile(
+    payload && payload.id !== undefined ? payload.id : payload)));
+  ipcMain.handle('profile:focus', wrap(async (payload) => focusProfile(
     payload && payload.id !== undefined ? payload.id : payload)));
   ipcMain.handle('profile:running', wrap(async () => ({ ok: true, running: [...running.keys()] })));
   ipcMain.handle('proxy:check', wrap(async (payload) => checkProxyConnection(payload || {})));

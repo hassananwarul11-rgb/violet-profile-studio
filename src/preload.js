@@ -18,7 +18,11 @@ function on(channel, callback) {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-function toRenderer(d) {
+function toRenderer(d, runningIds) {
+  // Status ka asal source main process ka running Map hai. data.json /
+  // server se aaya status ('Ready'/'Running') renderer ke 'open' se match
+  // nahi karta tha, is liye sync refresh par Close button Open ban jata tha.
+  const runningSet = new Set(runningIds || []);
   if (!d || typeof d !== 'object') return null;
   lastMainData = d;
   const cu = d.current_user || {};
@@ -30,7 +34,8 @@ function toRenderer(d) {
     customLimits: d.customLimits || ((d.server && d.server.limits && Object.keys(d.server.limits).length) ? {
       profiles: d.server.limits.profiles, newPerDay: d.server.limits.new_per_day,
       openingsPerDay: d.server.limits.opens_per_day, team: d.server.limits.team } : null),
-    profiles: d.profiles || [],
+    profiles: (d.profiles || []).map((p) => Object.assign({}, p,
+      { status: runningSet.has(p.id) ? 'open' : 'closed' })),
     groups: d.groups || ['Default Group'],
     tags: (d.tags || []).map((t) => (typeof t === 'string' ? { id: 'tag-' + t, name: t, color: '#7c3aed' } : t)),
     recycle: d.recycle || [],
@@ -83,7 +88,7 @@ contextBridge.exposeInMainWorld('orbit', {
   data: {
     get: async () => {
       const res = await ipcRenderer.invoke('data:get');
-      return toRenderer(res && res.data ? res.data : res);
+      return toRenderer(res && res.data ? res.data : res, res && res.running);
     },
     save: async (patch) => {
       const merged = Object.assign({}, lastMainData || {}, toMainPatch(patch));
@@ -114,6 +119,7 @@ contextBridge.exposeInMainWorld('orbit', {
     open: (id) => ipcRenderer.invoke('profile:open', { id }),
     close: (id) => ipcRenderer.invoke('profile:close', { id }),
     running: () => ipcRenderer.invoke('profile:running'),
+    focus: (id) => ipcRenderer.invoke('profile:focus', { id }),
   },
   proxy: { check: (detail) => ipcRenderer.invoke('proxy:check', detail) },
   extension: {

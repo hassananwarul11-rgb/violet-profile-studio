@@ -74,11 +74,8 @@ const FP_PRESETS = {
   timezone: ['Auto (from proxy)', 'Asia/Karachi', 'America/New_York', 'Europe/London', 'Asia/Manila'],
 };
 const fpPick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-function randomFingerprint(device) {
-  const mobile = String(device || '').toLowerCase().includes('mobile');
-  const os = mobile ? ['Android'] : ['Windows 11', 'Windows 10', 'macOS'];
-  const screen = mobile ? ['390 × 844'] : ['1920 × 1080', '1600 × 900', '1366 × 768', '1440 × 900'];
-  return { os: fpPick(os), screen: fpPick(screen),
+function randomFingerprint() {
+  return { os: fpPick(FP_PRESETS.os), screen: fpPick(FP_PRESETS.screen),
     language: fpPick(FP_PRESETS.language), timezone: fpPick(FP_PRESETS.timezone), seed: uid() };
 }
 function fpLabel(p) {
@@ -569,7 +566,7 @@ function viewProfiles(c) {
     '</select>' +
     '<button type="button" class="btn btn-sm" id="selectAllBtn">Select All</button>' +
     '<button type="button" class="btn btn-sm" id="clearSelBtn">Clear</button>' +
-    '<span class="hint">Drag, Ctrl+click or Shift+click to select. Right-click for options.</span></div>';
+    '<span class="hint">Drag, Ctrl+click ya Shift+click se select karo, right-click par menu khulega.</span></div>';
 
   if (!rows.length) {
     html += emptyState('🔍', 'No profiles match', 'No profile matches your search or filters. Try clearing the search or choosing All Status / All Groups.', '');
@@ -596,8 +593,7 @@ function viewProfiles(c) {
         '<td>' + (p.tag ? '<span class="chip">' + (tag ? '<span class="dot" style="background:' + esc(tag.color || '#7c3aed') + '"></span>' : '') + esc(p.tag) + '</span>' : '<span class="hint">—</span>') + '</td>' +
         '<td><div class="td-name">' + esc(p.name) + '</div><div class="td-sub">' + esc(p.device || 'PC') +
           ' · <span class="' + (isOpen ? 'badge-open' : 'badge-closed') + '">' + (isOpen ? '● Open' : '○ Closed') + '</span>' +
-          (p.fingerprint ? ' <span class="fp-chip" title="Fingerprint: ' + esc(fpLabel(p)) + '">🛡 ' + esc(fpLabel(p)) + '</span>'
-            : ' <span class="fp-chip fp-none" title="No fingerprint assigned">○ No fingerprint</span>') +
+          (p.fingerprint ? ' <span class="fp-chip" title="Fingerprint: ' + esc(fpLabel(p)) + '">🛡 ' + esc(fpLabel(p)) + '</span>' : '') +
           '</div></td>' +
         '<td>' + proxyHtml + '</td>' +
         '<td class="td-date">' + esc(fmtDate(p.lastOpened)) + '</td>' +
@@ -663,6 +659,12 @@ function viewProfiles(c) {
       }
       lastClickedIdx = idx;
       renderSection(true);
+      // Pehle se open profile select ho to us ki browser window front aaye;
+      // band profile par sirf selection, profile khud nahi khulti.
+      const clicked = data.profiles.find((x) => x.id === id);
+      if (clicked && clicked.status === 'open' && api && api.profile && api.profile.focus) {
+        api.profile.focus(id).catch(() => {});
+      }
     });
     tr.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -728,6 +730,11 @@ function bindProfileToolbar(c) {
   const gf = $('#groupFilter', c);
   if (gf) gf.addEventListener('change', () => { groupFilter = gf.value; renderSection(); });
 }
+function applyRunningIds(ids) {
+  if (!Array.isArray(ids)) return;
+  const set = new Set(ids);
+  data.profiles.forEach((p) => { p.status = set.has(p.id) ? 'open' : 'closed'; });
+}
 async function openProfile(id, silent) {
   if (!requireEngine()) return false;
   const p = data.profiles.find((x) => x.id === id);
@@ -745,6 +752,7 @@ async function openProfile(id, silent) {
     if (api && api.profile && api.profile.open) {
       const res = await api.profile.open(id);
       if (res && res.ok === false) throw new Error(res.error || 'Could not open this profile.');
+      if (res && res.running) applyRunningIds(res.running);
     }
     p.status = 'open'; p.lastOpened = new Date().toISOString();
     u.openingsToday += 1;
@@ -762,9 +770,14 @@ async function closeProfile(id) {
   const p = data.profiles.find((x) => x.id === id);
   if (!p) return;
   try {
-    if (api && api.profile && api.profile.close) await api.profile.close(id);
-  } catch (e) {}
-  p.status = 'closed';
+    if (api && api.profile && api.profile.close) {
+      const res = await api.profile.close(id);
+      // Window asal mein band honay tak profile running rehti hai; Close
+      // button profile:closed event par Open banta hai, pehle nahi.
+      if (res && res.running) applyRunningIds(res.running);
+      else p.status = 'closed';
+    } else p.status = 'closed';
+  } catch (e) { p.status = 'closed'; }
   await persistAll(); renderSection();
 }
 async function openSelected() {
@@ -801,7 +814,7 @@ function randomFingerprintSelected() {
   confirmModal('Random fingerprints?', 'A random fingerprint preset will be assigned to ' + targets.length +
     ' selected profile(s). Each profile line will show its fingerprint. Open profiles use the new fingerprint next time they open.',
     'Apply Random', async () => {
-      targets.forEach((p) => { p.fingerprint = randomFingerprint(p.device); });
+      targets.forEach((p) => { p.fingerprint = randomFingerprint(); });
       await persistAll(); renderSection();
       toast('Fingerprints assigned', targets.length + ' profile(s) now have random fingerprints.', 'success');
     });
@@ -818,7 +831,6 @@ function showProfileContextMenu(x, y, rows) {
     '<button type="button" class="ctx-item" data-ctx="open-all">▶▶ Open All Profiles (' + rows.length + ')</button>' +
     '<button type="button" class="ctx-item" data-ctx="proxy">⇄ Set Proxy on Selected</button>' +
     '<button type="button" class="ctx-item" data-ctx="fingerprint">🛡 Random Fingerprint on Selected</button>' +
-    '<button type="button" class="ctx-item" data-ctx="delete-selected">🗑 Delete Selected (' + selected.size + ')</button>' +
     '<div class="dropdown-sep"></div>' +
     '<button type="button" class="ctx-item" data-ctx="select-all">☑ Select All</button>' +
     '<button type="button" class="ctx-item" data-ctx="clear">☐ Clear Selection</button>';
@@ -833,7 +845,6 @@ function showProfileContextMenu(x, y, rows) {
     else if (act === 'open-all') { selected = new Set(rows.map((p) => p.id)); openIds(Array.from(selected)); }
     else if (act === 'proxy') setProxyModal(Array.from(selected));
     else if (act === 'fingerprint') randomFingerprintSelected();
-    else if (act === 'delete-selected') deleteSelectedProfiles();
     else if (act === 'select-all') { rows.forEach((p) => selected.add(p.id)); renderSection(true); }
     else if (act === 'clear') { selected.clear(); renderSection(true); }
   }));
@@ -842,21 +853,6 @@ function showProfileContextMenu(x, y, rows) {
       if (!m.contains(e.target)) { closeContextMenu(); document.removeEventListener('mousedown', off); }
     });
   }, 0);
-}
-function deleteSelectedProfiles() {
-  const targets = data.profiles.filter((p) => selected.has(p.id));
-  if (!targets.length) { toast('Nothing selected', 'Select profiles first, then delete.'); return; }
-  confirmModal('Delete ' + targets.length + ' profile(s)?',
-    targets.length + ' selected profile(s) will move to the Recycle Bin. You can restore them from there.',
-    'Delete Selected', async () => {
-      const ids = new Set(targets.map((p) => p.id));
-      data.profiles = data.profiles.filter((p) => !ids.has(p.id));
-      data.recycle = data.recycle.filter((x) => !ids.has(x.id));
-      targets.forEach((p) => data.recycle.unshift(Object.assign({}, p, { status: 'closed', deletedAt: new Date().toISOString() })));
-      selected.clear();
-      await persistAll(); renderSection();
-      toast('Profiles deleted', targets.length + ' profile(s) moved to the Recycle Bin.');
-    });
 }
 function deleteProfile(id) {
   const p = data.profiles.find((x) => x.id === id);
@@ -1288,7 +1284,7 @@ function viewRecycle(c) {
   });
   const restoreAll = $('#restoreAllBtn', c);
   if (restoreAll) restoreAll.addEventListener('click', () => {
-    confirmModal('Restore all profiles?', 'All ' + data.recycle.length + ' profile(s) in the Recycle Bin will be restored to your profile list.', 'Restore All', async () => {
+    confirmModal('Restore all profiles?', 'All ' + data.recycle.length + ' profile(s) in the Recycle Bin will go back to Browser Profiles.', 'Restore All', async () => {
       const items = data.recycle.slice();
       items.forEach((p) => { delete p.deletedAt; p.status = 'closed';
         if (!data.profiles.some((x) => x.id === p.id)) data.profiles.push(p); });
@@ -1456,7 +1452,7 @@ function viewExtensions(c) {
             : (Array.isArray(x.assigned) && x.assigned.length ? x.assigned.length + ' profile' + (x.assigned.length === 1 ? '' : 's') : 'No profiles');
           return '<div class="list-row"><div class="list-row-main"><strong>' + esc(x.name) +
             (x.version ? ' <span class="chip">v' + esc(x.version) + '</span>' : '') + '</strong>' +
-            '<span>' + esc(x.description || '') + (x.description ? ' · ' : '') + 'Assigned to: ' + assigned + '</span></div>' +
+            '<span>' + esc(x.description || x.path || '') + (x.description || x.path ? ' · ' : '') + 'Assigned to: ' + assigned + '</span></div>' +
             '<div class="list-row-actions">' +
             '<label class="switch-row"><span>' + (x.enabled ? 'Enabled' : 'Disabled') + '</span>' +
             '<span class="switch"><input type="checkbox" data-ext-toggle="' + x.id + '"' + (x.enabled ? ' checked' : '') + '><span class="switch-track"></span></span></label>' +
@@ -1610,10 +1606,10 @@ function assignExtensionModal(id) {
 /* ---------------- team ---------------- */
 function viewTeam(c) {
   const lim = limits();
-  const members = data.team.filter((t) => !data.user || String(t.email || '').toLowerCase() !== String(data.user.email || '').toLowerCase());
+  const members = data.team;
   c.innerHTML =
     '<div class="section-head"><div><h3>Team Management</h3><p>Add team members who can sign in and work with shared profiles. Your ' +
-    (isUnlimitedPlan() ? 'Unlimited' : esc(plan().name)) + ' plan allows ' + (lim.team < 0 ? 'Unlimited' : lim.team) + ' team member' + (lim.team === 1 ? '' : 's') + '.</p></div>' +
+    esc(plan().name) + ' plan allows ' + lim.team + ' team member' + (lim.team === 1 ? '' : 's') + '.</p></div>' +
     '<div class="head-actions"><button type="button" class="btn btn-primary" id="addMemberBtn">＋ Add Member</button></div></div>' +
     '<div class="list-row"><span class="avatar">' + esc(((data.user && data.user.name) || 'O').charAt(0).toUpperCase()) + '</span>' +
     '<div class="list-row-main"><strong>' + esc((data.user && data.user.name) || 'You') + '</strong>' +
@@ -1710,7 +1706,7 @@ function viewSettings(c) {
     '<span class="switch"><input type="checkbox" id="settingsDevModeToggle"' +
     (data.settings.developerMode ? ' checked' : '') + '><span class="switch-track"></span></span></label></div>' +
     '<div class="setting-row"><div><h4>App version</h4><p>Orbit Browser ' + esc(appInfo.version || '—') +
-    '<br>What\'s new in 2.2.7: selecting profiles no longer makes the list jump back to the top.' +
+    '<br>What\'s new in 2.2.5: drag/Ctrl/Shift select, right-click menu, bulk proxy, random fingerprints, Update this app button, faster parallel update download.' +
     (updateState.available ? '<br><strong>Update available' + (updateState.version ? ': version ' + esc(updateState.version) : '') + '</strong>' : '') +
     '</p></div><div style="display:flex;gap:9px;flex-wrap:wrap">' +
     '<button type="button" class="btn" id="checkUpdateBtn"' + (updateState.checking ? ' disabled' : '') + '>' +
@@ -2110,11 +2106,11 @@ function bindEvents() {
     });
     api.on('profile:closed', (payload) => {
       const id = payload && (payload.id || payload.profileId);
+      if (payload && payload.running) applyRunningIds(payload.running);
       const p = data.profiles.find((x) => x.id === id);
-      if (p && p.status !== 'closed') {
-        p.status = 'closed'; persistAll();
-        if (section === 'profiles') renderSection();
-      }
+      if (p) p.status = 'closed';
+      persistAll();
+      if (section === 'profiles') renderSection();
     });
     api.on('account:refresh-plan', () => { refreshPlan(false); });
     api.on('data:refresh', async () => {

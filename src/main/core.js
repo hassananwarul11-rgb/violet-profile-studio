@@ -639,6 +639,63 @@ function capDeviceMemory(requested, hostGB) {
   const cap = host > 8 ? 8 : (host > 4 ? 4 : 2);
   return Math.min(want, cap);
 }
+// Running state ka single source of truth main process ka running Map hai.
+// Server sync status hamesha 'Ready' bhejta hai (publicProfileData) aur
+// renderer 'open'/'closed' save karta hai — dono asal running state ko
+// overwrite karke Close button gayab kar dete thay. Is liye har jagah
+// status running IDs se dobara lagao, kahin se aaya hua status kabhi
+// bharosa mat karo.
+function applyRunningStatus(profiles, runningIds, runningLabel, idleLabel) {
+  const running = new Set(runningIds || []);
+  const on = runningLabel || 'Running';
+  const off = idleLabel || 'Ready';
+  for (const p of profiles || []) {
+    if (p && p.id) p.status = running.has(p.id) ? on : off;
+  }
+  return profiles;
+}
+// Open profile ki window front lane ke liye Win32 script: engine ke main
+// process (child pid) ki visible top-level window dhoondo, restore karke
+// foreground karo. CDP pipe developer-mode ke liye bandha hai, us par
+// Page.bringToFront ke liye target/session sambhalna padta; Win32 seedha
+// asal window ko front lata hai jo user ko chahiye.
+function buildFocusWindowScript(pid) {
+  const id = parseInt(pid, 10);
+  if (!id || id <= 0) return null;
+  return [
+    "$sig = @'",
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public class OrbitWin {',
+    '  public delegate bool EnumProc(IntPtr h, IntPtr l);',
+    '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);',
+    '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);',
+    '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);',
+    '  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);',
+    '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);',
+    '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
+    '  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);',
+    '}',
+    "'@",
+    'Add-Type -TypeDefinition $sig',
+    `$targetPid = ${id}`,
+    '$found = [IntPtr]::Zero',
+    '[OrbitWin]::EnumWindows({ param($h, $l)',
+    '  $wpid = 0',
+    '  [void][OrbitWin]::GetWindowThreadProcessId($h, [ref]$wpid)',
+    '  if ($wpid -eq $targetPid -and [OrbitWin]::IsWindowVisible($h)) {',
+    '    $script:found = $h',
+    '    return $false',
+    '  }',
+    '  return $true',
+    '}, [IntPtr]::Zero) | Out-Null',
+    'if ($found -ne [IntPtr]::Zero) {',
+    '  if ([OrbitWin]::IsIconic($found)) { [void][OrbitWin]::ShowWindow($found, 9) }',
+    '  [void][OrbitWin]::BringWindowToTop($found)',
+    '  [void][OrbitWin]::SetForegroundWindow($found)',
+    '}',
+  ].join('\n');
+}
 function aliasAnchor(vendorText, seed) {
   const v = String(vendorText || '').toLowerCase();
   if (/nvidia|geforce|rtx|gtx/.test(v)) return ALIAS_ANCHORS.nvidia;
@@ -1353,6 +1410,7 @@ module.exports = {
   clearProfileCache, clearCache, dirSize,
   engineInstalled, downloadEngine, downloadFile,
   profileSeed, aliasResolution, aliasCores, capCores, capDeviceMemory, aliasAnchor,
+  applyRunningStatus, buildFocusWindowScript,
   resolveGeo, directGeo, stickyProxyDetail, prepareProxyGeo, applyProfilePrefs,
   LocalProxyForwarder, checkProxyConnection, proxyAuthExtensionDir,
   buildLaunch, versionNewer, checkForUpdate, downloadUpdate,
