@@ -354,6 +354,60 @@ function recoverProfileSession(profile, key) {
   if (!savedAt) return { status: 'unrecoverable' };
   return { status: 'recovered', saved_at: savedAt };
 }
+function localSessionMtime(profile) {
+  const root = path.join(PROFILES_DIR, String(profile.id), 'Default');
+  let candidates = SESSION_FILES.map((rel) => path.join(root, rel));
+  for (const d of SESSION_DIRS) candidates = candidates.concat(walkFiles(path.join(root, d)));
+  let latest = 0;
+  for (const f of candidates) {
+    if (path.basename(f) === 'LOCK') continue;
+    try {
+      const st = fs.statSync(f);
+      if (st.isFile() && st.size > 0) latest = Math.max(latest, st.mtimeMs);
+    } catch (_) {}
+  }
+  return latest;
+}
+function readSessionMarker(profileId) {
+  try { return JSON.parse(fs.readFileSync(sessionMarkerPath(profileId), 'utf8')); } catch (_) { return null; }
+}
+/* Missing-session upload plan: jis profile ki local Cookies/session is PC
+ * par hai lekin server par current blob nahi (kabhi harvest hi nahi hua,
+ * ya local session server blob se naya hai), sirf wohi upload hogi.
+ * serverSavedAtById: id -> server blob saved_at (0 = server par nahi).
+ * Running profile skip (Cookies locked), jaan boojh kar logout ki gayi
+ * profile skip, local session na ho to skip (dusri device ki khaali
+ * profile server session ko overwrite na kare). Marker/blob saved_at
+ * server ke barabar ya aage ho to dobara upload nahi hota.
+ * Return: [{profile, action:'harvest'|'upload'}] */
+function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key) {
+  const plan = [];
+  if (!key) return plan;
+  const running = runningIds instanceof Set ? runningIds : new Set(runningIds || []);
+  const server = serverSavedAtById || {};
+  for (const profile of profiles || []) {
+    if (!profile || !profile.id || running.has(profile.id)) continue;
+    const localMtime = localSessionMtime(profile);
+    if (!localMtime) continue;
+    const loggedOutAt = parseInt(profile.logged_out_at, 10) || 0;
+    if (loggedOutAt > 0 && loggedOutAt >= localMtime) continue;
+    const serverSavedAt = parseInt(server[profile.id], 10) || 0;
+    const blob = readSessionEnc(profile.id);
+    const blobSavedAt = blob && blob.enc ? (parseInt(blob.saved_at, 10) || 0) : 0;
+    // Server ke paas local se naya ya barabar session hai: kuch nahi karna.
+    // (Restore par file mtime blob wali rakhi jati hai, is liye wohi
+    // session dobara upload nahi hoti.)
+    if (serverSavedAt > 0 && serverSavedAt >= blobSavedAt && serverSavedAt >= localMtime) {
+      continue;
+    }
+    if (blobSavedAt > serverSavedAt && blobSavedAt >= localMtime) {
+      plan.push({ profile, action: 'upload' }); // blob tayyar hai, sirf bhejna hai
+    } else {
+      plan.push({ profile, action: 'harvest' }); // local Cookies se naya blob banao
+    }
+  }
+  return plan;
+}
 function restoreProfileSession(profile, key) {
   if (!key) return false;
   const blob = readSessionEnc(profile.id);
@@ -370,7 +424,14 @@ function restoreProfileSession(profile, key) {
     const parts = rel.replace(/\\/g, '/').split('/');
     if (parts.some((p) => p === '' || p === '.' || p === '..') || parts[parts.length - 1] === 'LOCK') continue;
     const target = path.join(root, ...parts);
-    try { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, Buffer.from(b64, 'base64')); } catch (_) {}
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, Buffer.from(b64, 'base64'));
+      // Restore ki mtime blob wali rakho, warna missing-session plan isay
+      // local-naya samajh kar wohi session dobara upload kar dega.
+      const when = new Date(parseInt(blob.saved_at, 10) || Date.now());
+      fs.utimesSync(target, when, when);
+    } catch (_) {}
   }
   const fields = payload.fields || {};
   for (const k of SENSITIVE_FIELDS) if (fields[k]) profile[k] = fields[k];
@@ -1406,6 +1467,7 @@ module.exports = {
   SENSITIVE_FIELDS, deriveSyncKey, encryptSession, decryptSession,
   readSessionEnc, harvestProfileSession, restoreProfileSession, sessionNeedsRestore,
   recoverProfileSession, hasLocalSessionFiles, syncKeyId,
+  localSessionMtime, readSessionMarker, planMissingSessionUploads,
   publicProfileData, sessionEncPath, sessionMarkerPath,
   clearProfileCache, clearCache, dirSize,
   engineInstalled, downloadEngine, downloadFile,

@@ -16,6 +16,7 @@ const {
   isServerUser, planLimits, isOwnerAccount, serverRequest,
   deriveSyncKey, encryptSession, decryptSession, readSessionEnc,
   harvestProfileSession, restoreProfileSession, sessionNeedsRestore, recoverProfileSession,
+  planMissingSessionUploads,
   publicProfileData, sessionEncPath, clearProfileCache, clearCache,
   engineInstalled, downloadEngine, buildLaunch, LocalProxyForwarder,
   checkProxyConnection, checkForUpdate, downloadUpdate, sha256Hex, nowStr, fmtBytes,
@@ -253,6 +254,13 @@ async function syncDown() {
   const { status, resp } = await serverRequest('GET', '/api/sync', null, token);
   if (!resp.ok) return { ok: false, error: resp.error || `sync failed (${status})` };
   const serverProfiles = resp.profiles || [];
+  // Server par kis profile ki session blob hai aur kitni nayi hai —
+  // missing-session upload plan isi se banta hai.
+  const serverSessionSavedAt = {};
+  for (const sp of serverProfiles) {
+    serverSessionSavedAt[sp.id] = (sp.cookies && typeof sp.cookies === 'object' && sp.cookies.enc)
+      ? (parseInt(sp.cookies.saved_at, 10) || 0) : 0;
+  }
   const localById = new Map(data.profiles.map((p) => [p.id, p]));
   // Recycle Bin wali profile server par rehti hai taake restore ho sakay,
   // lekin sync usay wapas Browser Profiles mein nahi daalay gi — yahi
@@ -343,9 +351,51 @@ async function syncDown() {
       saveData(data);
       const up = await syncUp(recoveredProfiles);
       recovered = up.ok ? recoveredProfiles.length : 0;
+      if (up.ok) {
+        for (const p of recoveredProfiles) {
+          const blob = readSessionEnc(p.id);
+          if (blob) serverSessionSavedAt[p.id] = parseInt(blob.saved_at, 10) || 0;
+        }
+      }
     }
   }
-  return { ok: true, downloaded, pushed, recovered };
+  // Missing sessions: jis profile ki local Cookies is PC par hain lekin
+  // server par blob nahi/purana hai, usay queue mein ahista upload karo.
+  // Yehi wajah thi ke dusri device par profiles khaali aati theen: band
+  // profiles kabhi harvest hi nahi hoti theen. Login block nahi hota,
+  // queue background mein chalti hai, running profile skip hoti hai.
+  let sessionUploadsPlanned = 0;
+  if (syncKey && !missingSessionUploadPromise) {
+    const plan = planMissingSessionUploads(
+      data.profiles.filter((p) => ownProfile(p) && !recycleIds.has(p.id)),
+      serverSessionSavedAt, new Set(running.keys()), syncKey);
+    sessionUploadsPlanned = plan.length;
+    if (plan.length) {
+      missingSessionUploadPromise = uploadMissingSessions(plan)
+        .catch(() => {})
+        .finally(() => { missingSessionUploadPromise = null; });
+    }
+  }
+  return { ok: true, downloaded, pushed, recovered, sessionUploadsPlanned };
+}
+let missingSessionUploadPromise = null;
+async function uploadMissingSessions(plan) {
+  let uploaded = 0;
+  for (const item of plan) {
+    const p = item.profile;
+    if (running.has(p.id)) continue; // is doran khul gayi: disturb nahi
+    try {
+      if (item.action === 'harvest') {
+        if (!harvestProfileSession(p, syncKey)) continue;
+        saveData(data);
+      }
+      const up = await syncUp([p]);
+      if (up.ok) uploaded += 1;
+    } catch (_) { /* ek fail ho to baqi queue chalti rahe */ }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  if (uploaded) send('data:refresh', {});
+  return uploaded;
 }
 async function syncDelete(profile) {
   if (!isServerUser(data) || !ownProfile(profile)) return { ok: true, saved: 0 };
