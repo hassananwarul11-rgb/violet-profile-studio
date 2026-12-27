@@ -451,6 +451,30 @@ function sessionNeedsRestore(profile) {
     return (parseInt(blob.saved_at, 10) || 0) > (parseInt(marker.saved_at, 10) || 0);
   } catch (_) { return true; }
 }
+
+/* Sync status (Settings card): server par kitni profiles ki session hai,
+ * kitni upload baqi hain. pendingIds queue wali profiles hain; woh synced
+ * mein nahi ginti chahe purana blob server par ho. */
+function computeSyncStatus(profiles, serverSavedAtById, pendingIds, lastSync, uploading) {
+  const list = (profiles || []).filter((x) => x && x.id);
+  const server = serverSavedAtById || {};
+  const pending = new Set(pendingIds || []);
+  let synced = 0;
+  for (const x of list) {
+    if (!pending.has(x.id) && (parseInt(server[x.id], 10) || 0) > 0) synced += 1;
+  }
+  const total = list.length;
+  const pendingCount = list.filter((x) => pending.has(x.id)).length;
+  return {
+    total, synced, pending: pendingCount,
+    missing: Math.max(0, total - synced - pendingCount),
+    percent: total ? Math.round((synced / total) * 100) : 100,
+    uploading: Boolean(uploading) && pendingCount > 0,
+    lastSync: lastSync || '',
+    state: pendingCount > 0 ? 'syncing' : (synced >= total ? 'synced' : 'partial'),
+  };
+}
+
 function publicProfileData(profile) {
   const data = JSON.parse(JSON.stringify(profile));
   for (const k of SENSITIVE_FIELDS) delete data[k];
@@ -1468,7 +1492,7 @@ module.exports = {
   readSessionEnc, harvestProfileSession, restoreProfileSession, sessionNeedsRestore,
   recoverProfileSession, hasLocalSessionFiles, syncKeyId,
   localSessionMtime, readSessionMarker, planMissingSessionUploads,
-  publicProfileData, sessionEncPath, sessionMarkerPath,
+  publicProfileData, sessionEncPath, sessionMarkerPath, computeSyncStatus,
   clearProfileCache, clearCache, dirSize,
   engineInstalled, downloadEngine, downloadFile,
   profileSeed, aliasResolution, aliasCores, capCores, capDeviceMemory, aliasAnchor,

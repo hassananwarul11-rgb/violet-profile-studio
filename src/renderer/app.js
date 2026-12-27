@@ -54,6 +54,7 @@ function emptyData() {
 let data = emptyData();
 let engine = { installed: false, downloading: false, percent: 0, version: '' };
 let appInfo = { version: '', videoPath: '' };
+let syncStatus = { total: 0, synced: 0, pending: 0, missing: 0, percent: 100, uploading: false, lastSync: '', state: 'synced' };
 let section = 'profiles';
 let selected = new Set();
 let profileSearch = '', statusFilter = 'all', groupFilter = 'all';
@@ -1714,6 +1715,19 @@ function viewSettings(c) {
     (updateState.available ? '<button type="button" class="btn btn-primary" id="installUpdateBtn">Install Update</button>' : '') +
     '</div></div></div>' +
 
+
+    '<div class="card" style="grid-column:1/-1"><h3 style="margin-bottom:6px">Sync Status</h3>' +
+    '<p class="hint">Profile sessions saved on the server, so your logins open on another PC with the same account.</p>' +
+    '<div class="progress-wrap"><div class="progress-top"><span>' +
+    (syncStatus.uploading ? 'Syncing sessions…' : syncStatus.pending > 0 ? 'Sync pending' :
+      syncStatus.total && syncStatus.synced >= syncStatus.total ? '✓ All sessions synced' : 'Sessions synced') +
+    '</span><span>' + syncStatus.synced + '/' + syncStatus.total + ' · ' + syncStatus.percent + '%</span></div>' +
+    '<div class="progress-bar"><div class="progress-fill" style="width:' + Math.min(100, syncStatus.percent) + '%"></div></div>' +
+    '<p class="progress-note">' +
+    (syncStatus.pending > 0 ? syncStatus.pending + ' session(s) still uploading — keep the app open. ' : '') +
+    (syncStatus.missing > 0 && !syncStatus.pending ? syncStatus.missing + ' profile(s) have no saved session yet. ' : '') +
+    (syncStatus.lastSync ? 'Last sync: ' + esc(syncStatus.lastSync) : 'Last sync: not yet') +
+    '</p></div></div>' +
     '<div class="card" style="grid-column:1/-1"><h3 style="margin-bottom:6px">Theme Colours</h3>' +
     '<p class="hint">Pick a theme — the whole app changes instantly and your choice is saved.</p>' +
     '<div class="theme-grid">' +
@@ -1725,6 +1739,16 @@ function viewSettings(c) {
     '</div>';
 
   renderEngineProgress();
+  if (api && api.sync && api.sync.status) {
+    api.sync.status().then((res) => {
+      const st = res && (res.syncStatus || res);
+      if (st && typeof st.total === 'number' &&
+          JSON.stringify(st) !== JSON.stringify(syncStatus)) {
+        syncStatus = Object.assign(syncStatus, st);
+        if (section === 'settings') renderSection();
+      }
+    }).catch(() => {});
+  }
   const dl = $('#downloadEngineBtn', c);
   if (dl) dl.addEventListener('click', startEngineDownload);
   $('#settingsNotifToggle', c).addEventListener('change', (e) => { setNotifications(e.target.checked); renderSection(); });
@@ -2113,6 +2137,12 @@ function bindEvents() {
       if (section === 'profiles') renderSection();
     });
     api.on('account:refresh-plan', () => { refreshPlan(false); });
+    api.on('sync:status', (payload) => {
+      if (payload && typeof payload.total === 'number') {
+        syncStatus = Object.assign(syncStatus, payload);
+        if (section === 'settings') renderSection();
+      }
+    });
     api.on('data:refresh', async () => {
       try {
         const fresh = normalize(await api.data.get());

@@ -16,7 +16,7 @@ const {
   isServerUser, planLimits, isOwnerAccount, serverRequest,
   deriveSyncKey, encryptSession, decryptSession, readSessionEnc,
   harvestProfileSession, restoreProfileSession, sessionNeedsRestore, recoverProfileSession,
-  planMissingSessionUploads,
+  planMissingSessionUploads, computeSyncStatus,
   publicProfileData, sessionEncPath, clearProfileCache, clearCache,
   engineInstalled, downloadEngine, buildLaunch, LocalProxyForwarder,
   checkProxyConnection, checkForUpdate, downloadUpdate, sha256Hex, nowStr, fmtBytes,
@@ -35,6 +35,17 @@ const forwarders = new Map(); // profileId -> LocalProxyForwarder
 let engineState = { status: engineInstalled() ? 'installed' : 'not_downloaded', progress: engineInstalled() ? 100 : 0, error: '' };
 let engineDownloadPromise = null;
 let updateInfo = null;
+let syncStatus = { total: 0, synced: 0, pending: 0, missing: 0, percent: 100,
+  uploading: false, lastSync: '', state: 'synced' };
+let lastServerSessionSavedAt = {};
+function publishSyncStatus() { send('sync:status', syncStatus); return syncStatus; }
+function refreshSyncStatus(pendingIds, uploading) {
+  const recycleIds = new Set((data.recycle || []).map((x) => x.id));
+  const own = data.profiles.filter((x) => ownProfile(x) && !recycleIds.has(x.id));
+  syncStatus = computeSyncStatus(own, lastServerSessionSavedAt, pendingIds || [],
+    (data.server || {}).last_sync || '', uploading);
+  return publishSyncStatus();
+}
 
 /* ---------------- window ---------------- */
 function send(channel, payload) {
@@ -261,6 +272,7 @@ async function syncDown() {
     serverSessionSavedAt[sp.id] = (sp.cookies && typeof sp.cookies === 'object' && sp.cookies.enc)
       ? (parseInt(sp.cookies.saved_at, 10) || 0) : 0;
   }
+  lastServerSessionSavedAt = serverSessionSavedAt;
   const localById = new Map(data.profiles.map((p) => [p.id, p]));
   // Recycle Bin wali profile server par rehti hai taake restore ho sakay,
   // lekin sync usay wapas Browser Profiles mein nahi daalay gi — yahi
@@ -370,17 +382,21 @@ async function syncDown() {
       data.profiles.filter((p) => ownProfile(p) && !recycleIds.has(p.id)),
       serverSessionSavedAt, new Set(running.keys()), syncKey);
     sessionUploadsPlanned = plan.length;
+    refreshSyncStatus(plan.map((x) => x.profile.id), plan.length > 0);
     if (plan.length) {
       missingSessionUploadPromise = uploadMissingSessions(plan)
         .catch(() => {})
         .finally(() => { missingSessionUploadPromise = null; });
     }
   }
-  return { ok: true, downloaded, pushed, recovered, sessionUploadsPlanned };
+  if (!sessionUploadsPlanned) refreshSyncStatus([], false);
+  return { ok: true, downloaded, pushed, recovered, sessionUploadsPlanned, syncStatus };
 }
 let missingSessionUploadPromise = null;
 async function uploadMissingSessions(plan) {
   let uploaded = 0;
+  const pendingIds = plan.map((x) => x.profile.id);
+  refreshSyncStatus(pendingIds, true);
   for (const item of plan) {
     const p = item.profile;
     if (running.has(p.id)) continue; // is doran khul gayi: disturb nahi
@@ -390,8 +406,15 @@ async function uploadMissingSessions(plan) {
         saveData(data);
       }
       const up = await syncUp([p]);
-      if (up.ok) uploaded += 1;
+      if (up.ok) {
+        uploaded += 1;
+        const blob = readSessionEnc(p.id);
+        if (blob) lastServerSessionSavedAt[p.id] = parseInt(blob.saved_at, 10) || Date.now();
+      }
     } catch (_) { /* ek fail ho to baqi queue chalti rahe */ }
+    const idx = pendingIds.indexOf(p.id);
+    if (idx >= 0) pendingIds.splice(idx, 1);
+    refreshSyncStatus(pendingIds, pendingIds.length > 0);
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   if (uploaded) send('data:refresh', {});
@@ -1059,6 +1082,7 @@ function registerIpc() {
   ipcMain.handle('account:changePassword', wrap(changePassword));
   ipcMain.handle('account:refreshPlan', wrap(async () => refreshAccountPlan()));
   ipcMain.handle('engine:status', wrap(async () => engineStatus()));
+  ipcMain.handle('sync:status', wrap(async () => ({ ok: true, syncStatus })));
   ipcMain.handle('engine:download', wrap(async () => startEngineDownload()));
   ipcMain.handle('profile:open', wrap(async (payload) => openProfile(
     payload && payload.id !== undefined ? payload.id : payload,
