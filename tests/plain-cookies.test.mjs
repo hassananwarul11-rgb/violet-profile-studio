@@ -197,5 +197,19 @@ ok('blank-first phir navigate', main.includes("plainToImport.length ? 'about:bla
 ok('chunk fail par aik-aik setCookies', main.includes('for (const c of chunk) await conn.send'));
 ok('syncUp purana format downgrade nahi', main.includes('serverPlainV3 && !localPlainV3'));
 
+// 19) Recovery: login-less blob, local Cookies mein c_user -> harvest plan
+const p9 = makeProfile('p9');
+core.harvestProfileSession(p9, syncKey,
+  [{ name: 'datr', value: 'x', domain: '.facebook.com', path: '/' }]);
+const blob9 = core.readSessionEnc(p9.id);
+plan = core.planMissingSessionUploads([p9],
+  { p9: { saved_at: blob9.saved_at + 100000, has_plain: true, v: 3 } }, new Set(), syncKey, () => plain);
+ok('login-less blob local c_user se recover plan',
+  plan.length === 1 && plan[0].action === 'harvest');
+plan = core.planMissingSessionUploads([p9],
+  { p9: { saved_at: blob9.saved_at + 100000, has_plain: true, v: 3 } }, new Set(), syncKey,
+  () => [{ name: 'datr', value: 'x', domain: '.facebook.com', path: '/' }]);
+ok('local bhi login-less to plan nahi', plan.length === 0);
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

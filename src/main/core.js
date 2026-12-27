@@ -645,6 +645,18 @@ function planMissingSessionUploads(profiles, serverSavedAtById, runningIds, key,
       const marker = readSessionMarker(profile.id);
       if (!marker || (parseInt(marker.plain_applied_at, 10) || 0) < serverSavedAt) continue;
     }
+    // Recovery: blob plain hai lekin login cookie gayab (purani login-page
+    // harvest ne mita di thi) aur is PC ki asal Cookies mein c_user hai:
+    // timestamp jo bhi ho, yahan se dobara harvest karke session bachao.
+    // Export sirf login-less blob par chalta hai, har sync par nahi.
+    if (blobHasPlain && !plainHasLoginCookie(plainCookiesFromBlob(profile, key))) {
+      let localPlain = [];
+      try { localPlain = normalizePlainCookies(doExport(profile)); } catch (_) {}
+      if (plainHasLoginCookie(localPlain)) {
+        plan.push({ profile, action: 'harvest', plainCookies: localPlain });
+        continue;
+      }
+    }
     // Local blob plain v3 hai lekin server purana format: timestamp
     // server ka naya ho tab bhi upload karo, warna sync 49/50 par phans
     // jata hai. Login cookie na ho aur server naya ho to protect karo.
